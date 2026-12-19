@@ -282,6 +282,7 @@ main {
     font-size: 13px;
     cursor: pointer;
 }
+.layer-controls label[hidden] { display: none; }
 
 .layer-controls label:has(input:not(:checked):not(:indeterminate)) {
     color: color-mix(in oklab, var(--color-base-content) 50%, transparent);

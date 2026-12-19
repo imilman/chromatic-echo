@@ -16,6 +16,12 @@ const shadeOpacity = document.querySelector('#shade-opacity');
 const shadeControls = document.querySelector('#shade-controls');
 const imageMode = document.querySelector('#image-mode');
 const colorSpaceView = document.querySelector('#color-space-view');
+const localGazeAvailable = location.protocol === 'file:';
+if (!localGazeAvailable) {
+  const gazeToggle = document.querySelector('#gaze-layer-toggle');
+  gazeToggle.checked = false;
+  gazeToggle.closest('label').hidden = true;
+}
 const mapLayers = [
   {
     name: 'saliency', create: createSaliencyMap,
@@ -119,6 +125,7 @@ function scheduleVectorShader() {
   shaderFrame=requestAnimationFrame(()=>{shaderFrame=0;renderVectorShader();});
 }
 function mapLayerEnabled(layer) {
+  if (layer.name === 'gaze' && !localGazeAvailable) return false;
   return (layer.toggle.checked && (colorSpaceView.hidden || layer.name === 'gaze')) || (layer.name==='gaze' && !document.querySelector('#soundscape-view').hidden);
 }
 
