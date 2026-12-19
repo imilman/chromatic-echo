@@ -1,0 +1,276 @@
+<!doctype html><meta charset="utf-8"><title>Tonal analysis · 2.0</title>
+<style>body{background:#161616;color:white;font:14px system-ui}canvas{max-width:100%}section{display:grid;grid-template-columns:repeat(12,1fr);align-items:center;gap:4px}article{break-inside:avoid}</style>
+<script src="../analysis.js"></script>
+<script src="../diagnostics.js"></script>
+<script src="../music-dna.js"></script>
+<script src="../soundscape.js"></script>
+<script src="../artwork-dna.js"></script>
+<script src="../composition-field.js"></script>
+<script src="../surface-analysis.js"></script>
+<script src="../negative-space.js"></script>
+<script src="../chromatic-analysis.js"></script>
+<script src="../boundary-analysis.js"></script>
+<script src="../tonal-analysis.js"></script>
+<h1>Tonal analysis · 2.0</h1>
+<input type="file" multiple accept="image/*">
+<p>Original · Fine · Medium · Coarse · Boundary hardness · Chromatic tension · Color accents · Negative space · Density · Scale · Direction · Composition — regions / masses ≥1% / coverage</p><p id="status"></p><main></main>
+<script>
+const statusLine=document.querySelector('#status'), main=document.querySelector('main');
+function check(ok,message){if(!ok)throw Error(message)}
+function controls(){
+  function sample(values,width=values.length){
+    const data=new Uint8ClampedArray(values.flatMap(v=>[v,v,v,v===null?0:255]));
+    return analyzeTones({width,height:values.length/width,data});
+  }
+  check(sample([75,75]).ternary.join()==='75,75','flat');
+  check(sample([1,1,222,222]).binary.join()==='0,0,255,255','step');
+  check(sample([5,120,240]).ternary.join()==='0,128,255','three levels');
+  check(sample([0,255,255,0],2).regions===4,'diagonal contact');
+  check(sample([80,null,80]).regions===2,'transparency');
+  check(sample([null]).regions===0,'empty');
+  check(sample(Array.from({length:256},(_,i)=>i)).regions===3,'gradient');
+}
+controls();
+function synthetic(value){
+  const data=new Uint8ClampedArray(400*40*4);
+  for(let i=0;i<400*40;i++){
+    const v=value(i%400,Math.floor(i/400));
+    data.set([v,v,v,v===null?0:255],4*i);
+  }
+  return tonalPyramid({width:400,height:40,data},analyzeTones);
+}
+const stripes=synthetic(x=>x%2?240:10);
+check(stripes.coarse.regions<stripes.raw.regions && stripes.raw.detail[100]>0,'texture');
+const step=synthetic(x=>x<200?15:240);
+check(step.coarse.binary[199]===0 && step.coarse.binary[200]===255,'step preserved');
+const flat=synthetic(x=>x===20?null:123);
+check(flat.coarse.regions===2 && flat.coarse.light[19]===123 && !flat.raw.detail.some(Boolean),'masked flat');
+
+const accents=synthetic(x=>Math.abs(x-100)<3?255:Math.abs(x-300)<3?0:128);
+check(accents.raw.accent[100]>160 && accents.raw.accent[300]<96,'signed accents');
+check(step.raw.accent.every(v=>v===128),'no step halo');
+check(stripes.raw.accent.slice(30,370).every(v=>v===128),'reject fine repetition');
+check(flat.raw.field[4*20+3]===0 && flat.raw.accent[19]===128,'transparent field');
+
+function boundaryTest(pixel){
+  const data=new Uint8ClampedArray(400*48*4);
+  for(let i=0;i<400*48;i++)data.set(pixel(i%400,Math.floor(i/400)),4*i);
+  return analyzeBoundaries({width:400,height:48,data});
+}
+const gray=v=>[v,v,v,255],center=24*400+200;
+const hard=boundaryTest(x=>gray(x<200?0:240));
+check(hard.hardness[center]>180 && hard.boundaryField[4*center+1]>240,'hard vertical');
+check(boundaryTest((x,y)=>gray(y<24?0:240)).boundaryField[4*center+1]<15,'horizontal');
+check(boundaryTest(x=>gray(120+2*(x-200))).hardness[center]<10,'soft gradient');
+check(boundaryTest(x=>x<200?[255,0,0,255]:[0,76,0,255]).hardness[center]>180,'equal luma');
+check(boundaryTest(x=>gray(Math.floor(x/4)%2*240)).hardness[center]<10,'periodic marks');
+check(!boundaryTest(x=>x<200?[0,0,0,0]:gray(255)).hardness.some(Boolean),'alpha edge');
+
+function colorTest(pixel){
+  const data=new Uint8ClampedArray(100*100*4);
+  for(let i=0;i<10000;i++)data.set(pixel(i%100,Math.floor(i/100)),4*i);
+  return analyzeChromatic({width:100,height:100,data});
+}
+const red=[255,0,0,255],green=[0,76,0,255];
+const spot=colorTest((x,y)=>x>=45 && x<55 && y>=45 && y<55?red:green);
+const scattered=colorTest((x,y)=>x%10===5 && y%10===5?red:green);
+check(spot.colorAccent[5050]>180 && Math.max(...scattered.colorAccent)===0,'same palette, different grouping');
+check(!colorTest(x=>gray(x<50?0:255)).tension.some(Boolean),'neutral lightness step');
+check(!colorTest(()=>red).tension.some(Boolean),'uniform pigment');
+const split=colorTest(x=>x<50?red:green);
+check(split.tension[5049]>150 && split.tension[5050]>150,'equal luma chromatic step');
+check(split.chromaField[5049*4+2]>128 && split.chromaField[5050*4+2]<128,'opposed directions');
+check(!split.colorAccent.some(Boolean),'common colors are not rare');
+check(!colorTest(x=>x<50?red:[0,255,0,0]).tension.some(Boolean),'ignore invisible colors');
+
+function quietTest(pixel){
+  const data=new Uint8ClampedArray(100*100*4);
+  for(let i=0;i<10000;i++)data.set(pixel(i%100,Math.floor(i/100)),4*i);
+  const image={width:100,height:100,data};
+  const raw=tonalPyramid(image,analyzeTones).raw;
+  return analyzeNegativeSpace(image,{...raw,...analyzeBoundaries(image),...analyzeChromatic(image)});
+}
+check(quietTest(()=>gray(0)).quietShare===1 && quietTest(()=>gray(255)).quietShare===1,'light and dark fields');
+check(quietTest(()=>red).quietShare===1,'saturated field');
+check(quietTest((x,y)=>(x+y)%2?red:green).quietShare===0,'equal-luma texture');
+check(quietTest(x=>gray(2*x)).quietShare>.95,'gentle gradient');
+const island=quietTest((x,y)=>Math.abs(x-50)<3 && Math.abs(y-50)<3?red:green);
+check(island.negative[5050]<60 && island.negative[1010]===255,'protect rare color');
+check(quietTest((x,y)=>gray(x===50 && y===50?255:0)).negative[5050]===0,'point highlight');
+const masked=quietTest(x=>x<50?gray(50):[255,255,255,0]);
+check(masked.quietShare===1 && masked.negative[5050]===0 && masked.quietField[5050]===0 && masked.quietField[5049]===255,'transparent excluded');
+check(quietTest(()=>[0,0,0,0]).quietShare===0,'empty canvas');
+
+function surfaceTest(pixel){
+  const data=new Uint8ClampedArray(400*64*4);
+  for(let i=0;i<400*64;i++)data.set(pixel(i%400,Math.floor(i/400)),4*i);
+  return analyzeSurface({width:400,height:64,data});
+}
+const at=32*400+200, stripe=x=>gray(Math.floor(x/2)%2*210);
+const vertical=surfaceTest(stripe),horizontal=surfaceTest((x,y)=>stripe(y));
+const thick=surfaceTest(x=>stripe(x/4)),single=surfaceTest(x=>gray(x<200?0:255));
+check(!surfaceTest(()=>red).surfaceDensity.some(Boolean),'smooth pigment');
+check(single.surfaceDensity[at]===0,'single boundary is not texture');
+check(vertical.surfaceScale[at]>thick.surfaceScale[at]+100,'texture scale');
+check(vertical.surfaceField[at*4+2]<32 && horizontal.surfaceField[at*4+2]>224,'tangent axes');
+check(surfaceTest((x,y)=>stripe(x+y)).surfaceField[at*4+3]<32,'diagonal tangent');
+check(surfaceTest((x,y)=>gray((x+y)%2*255)).surfaceDirection[at]===0,'no preferred axis');
+check(surfaceTest(x=>Math.floor(x/2)%2?red:green).surfaceDensity[at]>180,'chromatic marks');
+check(!surfaceTest(x=>x<200?red:[0,0,0,0]).surfaceDensity.some(Boolean),'alpha boundary');
+
+const neutral=compositionField(100,100,[]);
+check(neutral.data.every((v,i)=>v===(i%4<2?128:0)),'neutral field');
+const pair=[{x:25,y:50,weight:1},{x:75,y:50,weight:1}];
+const opposing=compositionField(100,100,pair),midpoint=4*(32*64+32);
+check(opposing.data[midpoint+2]>150 && Math.abs(opposing.data[midpoint]-128)<10,'opposition at balance');
+check(opposing.data[midpoint-4*24]>128 && opposing.data[midpoint+4*24]<128,'inward attraction');
+check(compositionField(100,100,pair.slice().reverse()).data.every((v,i)=>opposing.data[i]===v),'order independence');
+const axis={x1:0,x2:100,y1:50,y2:50};
+const guided=compositionField(100,100,[{x:80,y:85,weight:1}],{horizontal:[axis]});
+check(guided.centers.at(-1).x===50 && guided.data[midpoint]>guided.data[midpoint+1],'geometric guidance');
+check(compositionField(100,100,[],{vertical:[{...axis,accentAxis:true}]}).centers.length===0,'skip derived axis');
+check(compositionField(400,100,[]).height===16,'field aspect');
+const blank={raw:{width:1,height:1,labels:[1],colorAccent:[0],tension:[0],hardness:[0],detail:[0]},coarse:{light:[128]}};
+check(!compositionCenters(blank).length && compositionCenters(blank,null,[[.3,.7]])[0].x===.3,'optional gaze');
+
+function dnaSample(pixel){
+  const data=new Uint8ClampedArray(100*100*4);
+  for(let i=0;i<10000;i++)data.set(pixel(i%100,Math.floor(i/100)),4*i);
+  const image={width:100,height:100,data},tones=tonalPyramid(image,analyzeTones);
+  Object.assign(tones.raw,analyzeBoundaries(image),analyzeChromatic(image),analyzeSurface(image));
+  Object.assign(tones.raw,analyzeNegativeSpace(image,tones.raw));
+  return measureArtwork(tones);
+}
+const dnaBlack=dnaSample(()=>gray(0)),dnaWhite=dnaSample(()=>gray(255));
+const dnaStripe=dnaSample(stripe),dnaStep=dnaSample(x=>gray(x<50?0:255));
+const dnaAccent=dnaSample((x,y)=>Math.abs(x-50)<5 && Math.abs(y-50)<5?red:green);
+const settingsFor=m=>artworkDNA(m,neutral).settings;
+check(settingsFor(dnaBlack).shadowLevel<settingsFor(dnaWhite).shadowLevel,'DNA: brightness');
+check(settingsFor(dnaBlack).quietDepth===settingsFor(dnaWhite).quietDepth,'DNA: quiet is not darkness');
+check(settingsFor(dnaStripe).surfaceDepth>settingsFor(dnaBlack).surfaceDepth,'DNA: texture');
+check(settingsFor(dnaStripe).quietDepth<settingsFor(dnaBlack).quietDepth,'DNA: quiet');
+check(settingsFor(dnaStep).tonalDepth>settingsFor(dnaStripe).tonalDepth,'DNA: broad masses');
+check(settingsFor(dnaStep).boundaryDepth>settingsFor(dnaBlack).boundaryDepth,'DNA: boundaries');
+check(settingsFor(dnaAccent).chromaDepth>settingsFor(dnaStep).chromaDepth,'DNA: chromatic accent');
+check(settingsFor(dnaAccent).colorSeparation>settingsFor(dnaBlack).colorSeparation,'DNA: separation');
+check(JSON.stringify(settingsFor(dnaSample(()=>[0,0,0,0])))===JSON.stringify(dnaBaseline),'DNA: transparent fallback');
+const changed=artworkDNA(dnaStep,opposing).settings;
+check(Object.keys(changed).filter(k=>changed[k]!==settingsFor(dnaStep)[k]).join()==='compositionDepth','DNA: detector isolation');
+check(settingsFor({...dnaStripe,hardness:.35}).colorDensity<settingsFor({...dnaStripe,hardness:0}).colorDensity,'DNA: hard edge shortens glow');
+
+const musicFor=m=>musicDNA(artworkDNA(m,neutral));
+check(musicFor(dnaBlack).restBeats>musicFor(dnaStripe).restBeats,'Music: quiet gives space');
+check(musicFor({...dnaBlack,quiet:0}).restBeats===0 && musicFor({...dnaBlack,quiet:1}).restBeats===2,'Music: rest endpoints');
+check(musicFor(dnaStripe).notes>musicFor(dnaBlack).notes,'Music: density');
+check(musicFor(dnaAccent).tension>musicFor(dnaBlack).tension,'Music: chromatic contrast');
+check(musicFor(dnaStep).articulation<musicFor(dnaBlack).articulation,'Music: edge articulation');
+check(musicDNA(artworkDNA(dnaBlack,opposing)).dialogue>musicFor(dnaBlack).dialogue,'Music: two centers');
+check(musicDNA(null)===null && musicFor(dnaSample(()=>[0,0,0,0]))===null,'Music: missing profile');
+check(musicHarmony(majorPentatonic,0,[0],1)===1 && musicHarmony(majorPentatonic,0,[0],0)===3,'Music: friction and release');
+const motif={degrees:[0,1,2,1],cycleLength:8};
+const reply=dialogue=>musicPhrase(soundScores.classic,motif,{...musicFor(dnaBlack),dialogue},1);
+check(reply(.8).degrees[0]===2 && reply(.3).degrees[0]===0,'Music: selective inversion');
+function validateMusic(dna,profile){
+  const music=musicDNA(dna);
+  if(!music)return null;
+  check(Object.values(music).every(Number.isFinite) && music.restBeats>=0 && music.restBeats<=2 && Number.isInteger(4*music.restBeats),'music bounds');
+  for(const score of Object.values(soundScores)){
+    const base=shapeSoundPhrase(score,profile);
+    for(const number of [0,1]){
+      const melody=musicPhrase(score,base,music,number);
+      check(melody.beats.every(b=>b>0) && Math.abs(melody.beats.reduce((a,b)=>a+b,0)-base.cycleLength)<1e-6,'ensemble beats');
+      check(melody.degrees.length===music.notes && melody.degrees.every(d=>Number.isFinite(score.scale[d])),'lead in scale');
+      melody.degrees.forEach((lead,i)=>{
+        const plan=musicVoicing(music,i,number),playing=[lead];
+        check(plan.spatial>=0 && plan.spatial<=3 && plan.voices.length<=2,'voice bounds');
+        for(const voice of plan.voices){
+          const degree=musicHarmony(score.scale,lead,playing,plan.tense?music.tension:0);
+          check(!playing.includes(degree) && Number.isFinite(score.scale[degree]),'distinct harmony');
+          playing.push(degree);
+        }
+      });
+    }
+  }
+  return music;
+}
+
+document.querySelector('input').onchange=async function(){
+  main.replaceChildren();
+  this.disabled=true;
+  try{
+    for(const file of [...this.files].sort((a,b)=>a.name.localeCompare(b.name,'en',{numeric:true}))){
+      const img=new Image();
+      img.src=URL.createObjectURL(file);
+      try{await img.decode();}finally{URL.revokeObjectURL(img.src);}
+      const scale=Math.min(1,400/Math.max(img.width,img.height));
+      const original=document.createElement('canvas'),ctx=original.getContext('2d',{willReadFrequently:true});
+      const w=original.width=Math.max(1,Math.round(img.width*scale)),h=original.height=Math.max(1,Math.round(img.height*scale));
+      ctx.drawImage(img,0,0,w,h);
+      const pixels=ctx.getImageData(0,0,w,h),maps=tonalPyramid(pixels,analyzeTones);
+      const row=document.createElement('article'),views=document.createElement('section');
+      views.append(original);
+      check(maps.raw.field.length===w*h*4 && maps.raw.accent.length===w*h,'field size');
+      const summary=[];
+      for(const m of Object.values(maps)){
+      check(m.three.join()===maps.raw.three.join() && m.two.join()===maps.raw.two.join(),'shared thresholds');
+      let visible=0;
+      for(let i=0;i<w*h;i++){
+        const alpha=pixels.data[4*i+3]>0;
+        check(Boolean(m.labels[i])===alpha,'coverage');
+        if(!alpha)continue;
+        visible++;
+        check(m.binary[i]===(!m.two.length?m.light[i]:m.light[i]<=m.two[0]?0:255),'binary');
+        check(m.ternary[i]===(m.three.length<2?m.binary[i]:m.light[i]<=m.three[0]?0:m.light[i]<=m.three[1]?128:255),'ternary');
+      }
+      check(m.masses.every(a=>a.share>=.01 && a.x>=a.x0 && a.x<a.x1+1 && a.y>=a.y0 && a.y<a.y1+1),'centroids');
+      summary.push(m.regions+'/'+m.masses.length+'/'+Math.round(100*m.masses.reduce((s,a)=>s+a.share,0))+'%');
+      const c=document.createElement('canvas');drawTones(c,m,'masses');views.append(c);
+      }
+      const edges=analyzeBoundaries(pixels);
+      check(edges.hardness.length===w*h && edges.boundaryField.length===4*w*h,'edge field size');
+      const edgeView=document.createElement('canvas');
+      drawTones(edgeView,{...maps.raw,...edges},'hardness');views.append(edgeView);
+      const chromatic=analyzeChromatic(pixels);
+      check(chromatic.chromaField.length===4*w*h && chromatic.tension.every((t,i)=>chromatic.colorAccent[i]<=t),'chromatic field');
+      for(const key of ['tension','colorAccent']){
+        const view=document.createElement('canvas');
+        drawTones(view,{...maps.raw,...chromatic},key);views.append(view);
+      }
+      const calm=analyzeNegativeSpace(pixels,{...maps.raw,...chromatic,...edges});
+      check(calm.negative.length===w*h && calm.quietField.length===w*h && calm.quietShare>=0 && calm.quietShare<=1,'quiet map');
+      const quietView=document.createElement('canvas');
+      drawTones(quietView,{...maps.raw,...calm},'negative');views.append(quietView);
+      const surface=analyzeSurface(pixels);
+      check(surface.surfaceField.length===4*w*h && surface.surfaceDirection.every((v,i)=>v<=surface.surfaceDensity[i]),'surface field');
+      for(const key of ['surfaceDensity','surfaceScale','surfaceDirection']){
+        const view=document.createElement('canvas');
+        drawTones(view,{...maps.raw,...surface},key);views.append(view);
+      }
+      const normal=normalizeImageData(pixels),mild=mildContrastImage(pixels);
+      const analyze=image=>analyzePixels(image,analyzeDiagnostics(image));
+      const geometry=analyze(normal);
+      mergeStableAnalysis(geometry,analyze(pixels),analyze(mild),w,h);
+      const centers=compositionCenters({...maps,raw:{...maps.raw,...edges,...chromatic}});
+      const field=compositionField(w,h,centers,geometry);
+      check(field.centers.every(c=>c.x>=0 && c.x<=w && c.y>=0 && c.y<=h),'field centers');
+      const fieldView=document.createElement('canvas');
+      drawComposition(fieldView,field,w,h);views.append(fieldView);
+      const measures=measureArtwork({...maps,raw:{...maps.raw,...surface,...calm,...chromatic,...edges}});
+      const dna=artworkDNA(measures,field);
+      check(Object.values(dna.metrics).every(Number.isFinite),'finite DNA');
+      check(Object.keys(dnaBaseline).every(k=>Number.isInteger(dna.settings[k]) && dna.settings[k]>=0 && dna.settings[k]<=100),'bounded DNA');
+      check(JSON.stringify(dna)===JSON.stringify(artworkDNA(measures,field)),'repeatable DNA');
+      const music=validateMusic(dna,deriveSoundProfile(geometry,w,h,analyzeDiagnostics(pixels)));
+      const profile={...dna,music};
+      row.dataset.dna=JSON.stringify(profile);
+      row.textContent=file.name+' · '+summary.join(' → ')+' · quiet '+Math.round(100*calm.quietShare)+'% · density '+(surface.surfaceDensity.reduce((s,v)=>s+v,0)/Math.max(1,maps.raw.labels.reduce((s,id)=>s+Number(id>0),0))/255).toFixed(2);
+      const report=document.createElement('details'),title=document.createElement('summary');
+      title.textContent=music?'Resonance · '+music.notes+' lead notes · '+music.restBeats+' beats rest · without optional detectors':'Melody · no visible pixels';
+      const text=document.createElement('pre');text.textContent=JSON.stringify(profile,(k,v)=>typeof v==='number'?+v.toFixed(4):v,2);
+      report.append(title,text);row.append(views,report);main.append(row);
+    }
+    statusLine.textContent='Passed: '+main.children.length;
+  }catch(e){statusLine.textContent='Failed: '+e;throw e}
+  finally{this.disabled=false}
+};
+</script>

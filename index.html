@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en" data-theme="black">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chromatic Echo</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/daisyui@5">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/daisyui@5/theme/black.css">
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="https://unpkg.com/lucide@1.94.0/dist/umd/lucide.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/interactjs@1.10.27/dist/interact.min.js"></script>
+  <script defer src="analysis.js"></script>
+  <script defer src="palette-vault.js"></script>
+  <script defer src="vector-source.generated.js"></script>
+  <script defer src="vector-shader.js"></script>
+  <script defer src="composition-field.js"></script>
+  <script defer src="surface-analysis.js"></script>
+  <script defer src="negative-space.js"></script>
+  <script defer src="chromatic-analysis.js"></script>
+  <script defer src="boundary-analysis.js"></script>
+  <script defer src="tonal-analysis.js"></script>
+  <script defer src="diagnostics.js"></script>
+  <script defer src="color-analysis.js"></script>
+  <script defer src="saliency.js"></script>
+  <script defer src="gaze.js"></script>
+  <script defer src="armature.js"></script>
+  <script defer src="fusion.js"></script>
+  <script defer src="sound-samples.js"></script>
+  <script defer src="music-dna.js"></script>
+  <script defer src="soundscape.js"></script>
+  <script defer src="artwork-dna.js"></script>
+  <script defer src="dna-controls.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <section class="mobile-notice" aria-label="Desktop availability">
+    <img src="logo.svg" alt="Chromatic Echo">
+    <p>Sorry, Chromatic Echo is currently available only on desktop. A mobile version is coming later.</p>
+  </section>
+  <main>
+    <section class="workspace" aria-label="Image selection">
+      <div id="dropzone" class="dropzone">
+        <div id="empty-state" class="empty-state">
+          <img class="welcome-logo" src="logo.svg" alt="Chromatic Echo">
+          <p>Discover the colors, composition and sound of an image. Drag an image here or choose one to begin.</p>
+          <span class="hint">JPG, PNG, WebP, or another image format</span>
+          <button id="select-button" class="btn btn-neutral action-button" type="button">Select image</button>
+        </div>
+        <div id="preview-state" class="preview-state" hidden><div class="image-frame" aria-busy="false"><div class="image-skeleton skeleton" aria-hidden="true"></div><img id="preview" alt="Selected image"><div id="image-shade" class="image-shade" aria-hidden="true" hidden></div><canvas id="saliency-view" aria-label="Salient object map" hidden></canvas><canvas id="gaze-view" aria-label="Predicted attention map" hidden></canvas><svg id="gaze-markers" aria-hidden="true" hidden></svg><canvas id="armature-view" aria-label="Rectangle guides" hidden></canvas><canvas id="objects-layer" aria-hidden="true"></canvas><canvas id="faces-layer" aria-hidden="true"></canvas><canvas id="vertical-layer" aria-hidden="true"></canvas><canvas id="horizontal-layer" aria-hidden="true"></canvas><canvas id="diagonal-layer" aria-hidden="true"></canvas><canvas id="points-layer" aria-hidden="true"></canvas><canvas id="tone-map" aria-label="Tonal structure" hidden></canvas><canvas id="color-space-view" aria-label="Color Space view" hidden></canvas><canvas id="soundscape-view" class="soundscape-view" aria-label="Sound sources and waves" hidden></canvas></div></div>
+      </div>
+      <input id="file-input" type="file" accept="image/*" hidden>
+      <div id="shader-context-menu" class="shader-context-menu" hidden><button type="button" id="shader-context-save">Save image as…</button></div>
+      <div id="image-mode" class="image-mode" hidden>
+        <button id="replace-button" class="btn btn-lg btn-circle replace-button" type="button" aria-label="Replace image" title="Replace image"><img id="replace-thumbnail" class="replace-thumbnail" alt=""></button>
+        <div class="tabs tabs-box" role="tablist" aria-label="Image view">
+        <input class="tab" type="radio" name="image-mode" role="tab" aria-label="Original" value="source" checked>
+        <input class="tab" type="radio" name="image-mode" role="tab" aria-label="Color Space" value="color-space">
+        <input class="tab" type="radio" name="image-mode" role="tab" aria-label="Sound Scape" value="soundscape">
+        </div>
+        <button id="sound-play" class="btn btn-lg btn-circle sound-play" type="button" aria-label="Play sound" title="Play sound" aria-pressed="false"><span class="sound-play-icon"><i data-lucide="play"></i></span><span class="sound-pause-icon" hidden><i data-lucide="pause"></i></span></button>
+      </div>
+      <section id="panel-layers" class="floating-panel" aria-label="Analysis layers" hidden>
+        <div class="panel-header" tabindex="0" aria-label="Move the Analysis layers panel with the arrow keys.">
+          <label class="all-layers-label"><input id="all-layers" class="checkbox checkbox-sm" type="checkbox" checked> Show all layers</label><button class="btn btn-ghost btn-sm btn-square panel-close" type="button" aria-label="Hide the Analysis layers panel" data-hide-panel="layers"><i data-lucide="chevron-down"></i></button>
+        </div>
+        <div class="panel-content">      <fieldset id="layer-controls" class="layer-controls" aria-label="Analysis layers" hidden>
+        <label><input class="checkbox checkbox-sm" type="checkbox" data-layer="points" checked><span class="layer-name">Center and focal points</span><span class="swatch points"></span></label>
+        <label><input id="saliency-layer-toggle" class="checkbox checkbox-sm" type="checkbox" data-layer="saliency" aria-controls="saliency-view"><span class="layer-name">Salient objects</span><span id="saliency-spinner" class="loading loading-spinner loading-xs" aria-hidden="true" hidden></span></label>
+        <label><input id="gaze-layer-toggle" class="checkbox checkbox-sm" type="checkbox" data-layer="gaze" aria-controls="gaze-view" checked><span class="layer-name">Predicted attention</span><span class="swatch gaze"></span></label>
+        <label><input id="armature-toggle" class="checkbox checkbox-sm" type="checkbox" data-layer="armature" aria-controls="armature-view"><span class="layer-name">Rectangle guides</span><span class="swatch armature"></span></label>
+        <hr class="layer-divider">
+        <label><input class="checkbox checkbox-sm" type="checkbox" data-layer="vertical" checked><span class="layer-name">Vertical lines</span><span class="swatch vertical"></span></label>
+        <label><input class="checkbox checkbox-sm" type="checkbox" data-layer="horizontal" checked><span class="layer-name">Horizontal lines</span><span class="swatch horizontal"></span></label>
+        <label><input class="checkbox checkbox-sm" type="checkbox" data-layer="diagonal" checked><span class="layer-name">Diagonal lines</span><span class="swatch diagonal"></span></label>
+        <hr class="layer-divider">
+        <label><input class="checkbox checkbox-sm" type="checkbox" data-layer="faces" checked><span class="layer-name">Faces</span><span class="swatch faces"></span></label>
+        <label><input class="checkbox checkbox-sm" type="checkbox" data-layer="objects" checked><span class="layer-name">Objects</span><span class="swatch objects"></span></label>
+      </fieldset>
+      <div id="shade-controls" class="shade-controls" hidden>
+        <label for="shade-opacity">Overlay opacity</label>
+        <input id="shade-opacity" class="range range-xs" type="range" min="0" max="100" value="50" aria-label="Overlay opacity">
+        <output id="shade-value" for="shade-opacity">50%</output>
+      </div>
+</div>
+      </section>
+      <section id="panel-colors" class="floating-panel" aria-label="Colors" hidden>
+        <div class="panel-header" tabindex="0" aria-label="Move the Colors panel with the arrow keys."><span>Colors</span>
+          <div id="color-status" class="color-status" role="status" aria-live="polite" hidden><span class="loading loading-spinner loading-sm"></span><span class="color-status-text">Analyzing colors…</span></div><button class="btn btn-ghost btn-sm btn-square panel-close" type="button" aria-label="Hide the Colors panel" data-hide-panel="colors"><i data-lucide="chevron-down"></i></button>
+        </div>
+          <div class="tabs tabs-border tabs-sm color-tabs" role="tablist" aria-label="Color sort order">
+            <input class="tab" type="radio" name="color-tabs" role="tab" aria-selected="true" aria-label="Temperature" data-color-sort="temperature" checked>
+            <input class="tab" type="radio" name="color-tabs" role="tab" aria-selected="false" aria-label="Saturation" data-color-sort="saturation">
+            <input class="tab" type="radio" name="color-tabs" role="tab" aria-selected="false" aria-label="Hue" data-color-sort="hue">
+            <input class="tab" type="radio" name="color-tabs" role="tab" aria-selected="false" aria-label="Brightness" data-color-sort="brightness">
+          </div>
+        <div class="panel-content"><section id="color-analysis" class="color-analysis" aria-label="Image colors" hidden>
+          <div class="tab-content color-panel" role="tabpanel" data-color-panel="temperature"><div id="color-temperature" class="color-bar" aria-label="Colors from cool to warm"></div></div>
+          <div class="tab-content color-panel" role="tabpanel" data-color-panel="saturation" hidden><div id="color-saturation" class="color-bar" aria-label="Colors from low to high saturation"></div></div>
+          <div class="tab-content color-panel" role="tabpanel" data-color-panel="hue" hidden><div id="color-hue" class="color-bar" aria-label="Colors by hue"></div></div>
+          <div class="tab-content color-panel" role="tabpanel" data-color-panel="brightness" hidden><div id="color-brightness" class="color-bar" aria-label="Colors from low to high brightness"></div></div>
+        </section><div class="color-detail-controls"><input id="color-groups" class="range range-xs" type="range" min="7" max="128" value="64" aria-label="Number of color groups"><label class="equal-height-label"><input id="color-equal-height" class="checkbox checkbox-sm" type="checkbox"> Equal bar height</label></div></div>
+      </section>
+</div>
+      </section>
+      <section id="panel-diagnostics" class="floating-panel" aria-label="Image properties" hidden>
+        <div class="panel-header" tabindex="0" aria-label="Move the Image properties panel with the arrow keys."><span>Image properties</span><button class="btn btn-ghost btn-sm btn-square panel-close" type="button" aria-label="Hide the Image properties panel" data-hide-panel="diagnostics"><i data-lucide="chevron-down"></i></button></div>
+        <div class="panel-content diagnostics-content" id="diagnostics-content" aria-live="polite">Analyzing image…</div>
+      </section>
+      <section id="panel-artwork-dna" class="floating-panel" aria-label="Profile" hidden>
+        <div class="panel-header" tabindex="0" aria-label="Move the Profile panel with the arrow keys."><span>Profile</span><button class="btn btn-ghost btn-sm btn-square panel-close" type="button" aria-label="Hide the Profile panel" data-hide-panel="artwork-dna"><i data-lucide="chevron-down"></i></button></div>
+        <div class="panel-content dna-content" aria-live="polite"><div id="dna-rows">Analyzing image…</div><button id="dna-apply" class="btn btn-sm btn-neutral action-button" type="button" disabled>Apply Profile</button></div>
+      </section>
+      <section id="panel-tonal-structure" class="floating-panel" aria-label="Tonal structure" hidden>
+        <div class="panel-header" tabindex="0" aria-label="Move the Tonal structure panel with the arrow keys."><span>Tonal structure</span><button class="btn btn-ghost btn-sm btn-square panel-close" type="button" aria-label="Hide the Tonal structure panel" data-hide-panel="tonal-structure"><i data-lucide="chevron-down"></i></button></div>
+          <div class="tabs tabs-border tabs-sm tonal-tabs" role="radiogroup" aria-label="Tonal structure pages">
+            <input type="radio" class="tab" name="tonal-page" aria-label="Structure" aria-controls="tonal-structure-page" checked>
+            <input type="radio" class="tab" name="tonal-page" aria-label="Tones" aria-controls="tonal-tones-page">
+          </div>
+        <div class="panel-content tonal-panel-content">
+          <div id="tonal-structure-page">
+            <fieldset class="tonal-choices" aria-label="Structure maps">
+            <label><input class="radio radio-sm" type="radio" name="tone-choice" value="composition" aria-controls="tone-map"><span>Composition field</span></label>
+            <label><input class="radio radio-sm" type="radio" name="tone-choice" value="surfaceDensity" aria-controls="tone-map"><span>Texture density</span></label>
+            <label><input class="radio radio-sm" type="radio" name="tone-choice" value="surfaceScale" aria-controls="tone-map"><span>Texture scale</span></label>
+            <label><input class="radio radio-sm" type="radio" name="tone-choice" value="surfaceDirection" aria-controls="tone-map"><span>Texture direction</span></label>
+            <label><input class="radio radio-sm" type="radio" name="tone-choice" value="negative" aria-controls="tone-map"><span>Negative space</span></label>
+            <label><input class="radio radio-sm" type="radio" name="tone-choice" value="tension" aria-controls="tone-map"><span>Chromatic tension</span></label>
+            <label><input class="radio radio-sm" type="radio" name="tone-choice" value="colorAccent" aria-controls="tone-map"><span>Color accents</span></label>
+            <label><input class="radio radio-sm" type="radio" name="tone-choice" value="hardness" aria-controls="tone-map"><span>Boundary hardness</span></label>
+            <label><input class="radio radio-sm" type="radio" name="tone-choice" value="accent" aria-controls="tone-map"><span>Tonal accents</span></label>
+            <label><input class="radio radio-sm" type="radio" name="tone-choice" value="detail" aria-controls="tone-map"><span>Fine detail</span></label>
+            </fieldset>
+          </div>
+          <div id="tonal-tones-page" hidden>
+            <fieldset class="tonal-choices" aria-label="Tonal maps">
+            <label><input class="radio radio-sm" type="radio" name="tone-choice" value="light" aria-controls="tone-map"><span>Luminance</span></label>
+            <label><input class="radio radio-sm" type="radio" name="tone-choice" value="binary" aria-controls="tone-map"><span>Two-tone</span></label>
+            <label><input class="radio radio-sm" type="radio" name="tone-choice" value="ternary" aria-controls="tone-map"><span>Three-tone</span></label>
+            <label><input class="radio radio-sm" type="radio" name="tone-choice" value="masses" aria-controls="tone-map"><span>Tonal Masses</span></label>
+            </fieldset>
+          <fieldset id="tonal-scale-choices" class="tonal-choices tonal-scales" aria-label="Tonal scale">
+            <legend>Tonal scale</legend>
+            <label><input class="radio radio-sm" type="radio" name="tone-scale-choice" value="raw" checked><span>Fine · original</span></label>
+            <label><input class="radio radio-sm" type="radio" name="tone-scale-choice" value="medium"><span>Medium · grouped</span></label>
+            <label><input class="radio radio-sm" type="radio" name="tone-scale-choice" value="coarse"><span>Coarse · broad masses</span></label>
+          </fieldset>
+          </div>
+          <button id="tonal-show-original" class="btn btn-sm btn-neutral action-button" type="button">Show Original</button>
+        </div>
+      </section>
+      <section id="panel-color-space" class="floating-panel" aria-label="Color Space" hidden>
+        <div class="panel-header" tabindex="0" aria-label="Move the Color Space panel with the arrow keys."><span>Color Space</span><button class="btn btn-ghost btn-sm btn-square panel-close" type="button" aria-label="Hide the Color Space panel" data-hide-panel="color-space"><i data-lucide="chevron-down"></i></button></div>
+          <div class="tabs tabs-border tabs-sm mix-groups" role="radiogroup" aria-label="Color Space controls">
+            <input type="radio" class="tab" name="mix-group" aria-label="Space" aria-controls="mix-space" checked>
+            <input type="radio" class="tab" name="mix-group" aria-label="Light" aria-controls="mix-light">
+            <input type="radio" class="tab" name="mix-group" aria-label="Pigment" aria-controls="mix-pigment">
+          </div>
+        <div class="panel-content shader-controls">
+          <div id="mix-controls">
+            <div id="mix-space" class="shader-controls" role="group" aria-label="Space">
+              <label for="composition-depth">Composition field <output id="composition-depth-value">50%</output></label>
+              <input id="composition-depth" data-setting="compositionDepth" class="range range-xs" type="range" min="0" max="100" value="50">
+              <label for="quiet-depth">Negative space <output id="quiet-depth-value">50%</output></label>
+              <input id="quiet-depth" data-setting="quietDepth" class="range range-xs" type="range" min="0" max="100" value="50">
+              <label for="boundary-depth">Boundary influence <output id="boundary-depth-value">50%</output></label>
+              <input id="boundary-depth" data-setting="boundaryDepth" class="range range-xs" type="range" min="0" max="100" value="50">
+            </div>
+            <div id="mix-light" class="shader-controls" role="group" aria-label="Light" hidden>
+              <label for="mix-shadowLevel">Ambient light <output id="mix-shadowLevel-value">50%</output></label>
+              <input id="mix-shadowLevel" data-setting="shadowLevel" class="range range-xs" type="range" min="0" max="100" value="50">
+              <label for="shader-color-density">Glow reach <output id="shader-color-density-value">50%</output></label>
+              <input id="shader-color-density" data-setting="colorDensity" class="range range-xs" type="range" min="0" max="100" value="50">
+              <label for="tonal-depth">Tonal structure <output id="tonal-depth-value">60%</output></label>
+              <input id="tonal-depth" data-setting="tonalDepth" class="range range-xs" type="range" min="0" max="100" value="60">
+            </div>
+            <div id="mix-pigment" class="shader-controls" role="group" aria-label="Pigment" hidden>
+              <label for="shader-color-separation">Color separation <output id="shader-color-separation-value">40%</output></label>
+              <input id="shader-color-separation" data-setting="colorSeparation" class="range range-xs" type="range" min="0" max="100" value="40">
+              <label for="chroma-depth">Chromatic tension <output id="chroma-depth-value">50%</output></label>
+              <input id="chroma-depth" data-setting="chromaDepth" class="range range-xs" type="range" min="0" max="100" value="50">
+              <label for="surface-depth">Surface character <output id="surface-depth-value">50%</output></label>
+              <input id="surface-depth" data-setting="surfaceDepth" class="range range-xs" type="range" min="0" max="100" value="50">
+            </div>
+          </div>
+          <div class="color-space-actions">
+            <button id="shader-randomize" class="btn btn-sm btn-neutral action-button" type="button">Change palette</button>
+            <button id="shader-save" class="btn btn-sm btn-neutral action-button" type="button">Save image</button>
+          </div>
+          <p id="shader-save-status" role="status" aria-live="polite" hidden></p>
+        </div>
+      </section>
+
+      <section id="panel-soundscape" class="floating-panel" aria-label="Sound Scape settings" hidden>
+        <div class="panel-header" tabindex="0" aria-label="Move the Sound Scape panel with the arrow keys."><span>Sound Scape</span><button class="btn btn-ghost btn-sm btn-square panel-close" type="button" aria-label="Hide the Sound Scape panel" data-hide-panel="soundscape"><i data-lucide="chevron-down"></i></button></div>
+          <div class="tabs tabs-border tabs-sm music-tabs" role="radiogroup" aria-label="Music mode">
+            <input class="tab" type="radio" name="music-mode" value="standard" aria-label="Melody" checked>
+            <input class="tab" type="radio" name="music-mode" value="dna" aria-label="Resonance">
+          </div>
+        <div class="panel-content shader-controls">
+          <div id="music-profile"></div>
+          <div id="music-status" role="status"></div>
+          <label for="sound-volume">Volume <output id="sound-volume-value">90%</output></label><input id="sound-volume" class="range range-xs" type="range" min="0" max="100" value="90">
+          <label for="sound-tempo">Tempo <output id="sound-tempo-value">70</output></label><input id="sound-tempo" class="range range-xs" type="range" min="40" max="100" value="70">
+          <label for="sound-echo">Echo <output id="sound-echo-value">25%</output></label><input id="sound-echo" class="range range-xs" type="range" min="0" max="60" value="25">
+          <p id="sound-attention-status" role="status" aria-live="polite"></p>
+          <button id="sound-change-ensemble" class="btn btn-sm btn-neutral action-button" type="button">Change Ensemble</button>
+        </div>
+      </section>
+      <button id="about-button" class="btn btn-lg btn-circle fab-button about-button" type="button" hidden aria-label="About Chromatic Echo" aria-expanded="false" aria-controls="about-dialog" title="About Chromatic Echo"><i data-lucide="info"></i></button>
+      <div id="panel-fab" class="panel-fab" hidden>
+        <div id="fab-actions" class="fab-actions" inert aria-hidden="true">
+          <button type="button" class="fab-action" data-toggle-panel="layers" aria-controls="panel-layers" aria-pressed="true"><span>Analysis layers</span><span class="btn btn-circle btn-lg"><i data-lucide="layers-2"></i></span></button>
+          <button type="button" class="fab-action" data-toggle-panel="colors" aria-controls="panel-colors" aria-pressed="true"><span>Colors</span><span class="btn btn-circle btn-lg"><i data-lucide="palette"></i></span></button>
+          <button type="button" class="fab-action" data-toggle-panel="diagnostics" aria-controls="panel-diagnostics" aria-pressed="false"><span>Image properties</span><span class="btn btn-circle btn-lg"><i data-lucide="file-search-corner"></i></span></button>
+          <button type="button" class="fab-action" data-toggle-panel="artwork-dna" aria-controls="panel-artwork-dna" aria-pressed="false"><span>Profile</span><span class="btn btn-circle btn-lg"><i data-lucide="file-text-sparkles"></i></span></button>
+          <button type="button" class="fab-action" data-toggle-panel="tonal-structure" aria-controls="panel-tonal-structure" aria-pressed="false"><span>Tonal structure</span><span class="btn btn-circle btn-lg"><i data-lucide="chart-bell-curve"></i></span></button>
+          <button type="button" class="fab-action" data-toggle-panel="color-space" aria-controls="panel-color-space" aria-pressed="false"><span>Color Space</span><span class="btn btn-circle btn-lg"><i data-lucide="spray-can"></i></span></button>
+          <button type="button" class="fab-action" data-toggle-panel="soundscape" aria-controls="panel-soundscape" aria-pressed="false"><span>Sound Scape</span><span class="btn btn-circle btn-lg"><i data-lucide="music-2"></i></span></button>
+        </div>
+        <button id="fab-button" class="btn btn-lg btn-circle fab-button" type="button" aria-label="Analysis panels" aria-expanded="false" aria-controls="fab-actions"><i data-lucide="sparkle"></i></button>
+      </div>
+      <p id="gaze-status" class="pose-status" role="status" aria-live="polite" hidden></p>
+      <p id="saliency-status" class="pose-status" role="status" aria-live="polite" hidden></p>
+      <p id="objects-status" class="pose-status" role="status" aria-live="polite" hidden></p>
+      <p id="faces-status" class="pose-status" role="status" aria-live="polite" hidden></p>
+      <p id="message" class="message" role="status" aria-live="polite"></p>
+    </section>
+  </main>
+  <section id="about-dialog" class="floating-panel about-panel" aria-labelledby="about-title" hidden>
+    <div class="panel-header" tabindex="0" aria-label="Move the About panel with the arrow keys."><span id="about-title">Chromatic Echo</span><button id="about-close" class="btn btn-ghost btn-sm btn-square panel-close" type="button" aria-label="Close about window"><i data-lucide="chevron-down"></i></button></div>
+    <div class="panel-content about-content">
+      <p>Explore the colors, composition and tonal structure of an image, and experience it through Color Space and sound.</p>
+      <p>Image analysis runs locally in your browser. Some optional tools and models are loaded from the internet.</p>
+      <p>Created by Egor Alekseev with AI assistance.<br><a class="about-contact" href="mailto:imilman8@gmail.com">Say hello!</a></p>
+      <h3>Credits &amp; licenses</h3>
+      <ul class="about-credits">
+        <li>Icons: Lucide contributors · <a href="https://github.com/lucide-icons/lucide/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">ISC and icon credits</a></li>
+        <li>UI: © 2020 Pouya Saadeghi · daisyUI · <a href="https://github.com/saadeghi/daisyui/blob/master/LICENSE" target="_blank" rel="noopener noreferrer">MIT</a></li>
+        <li>Dragging: © 2012–present Taye Adeyemi · interact.js · <a href="https://github.com/taye/interact.js/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT</a></li>
+        <li>Inference: © Microsoft Corporation · ONNX Runtime · <a href="https://github.com/microsoft/onnxruntime/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT</a>; MediaPipe · <a href="https://github.com/google-ai-edge/mediapipe/blob/master/LICENSE" target="_blank" rel="noopener noreferrer">Apache 2.0</a></li>
+        <li>Saliency model: U²-NetP · <a href="https://huggingface.co/Heliosoph/u2net-onnx" target="_blank" rel="noopener noreferrer">model card and license</a></li>
+        <li>Optional gaze model: <a href="https://github.com/matthias-k/DeepGaze/tree/c33b89f08016e41e68cec4e4d9f1a73a14211386" target="_blank" rel="noopener noreferrer">DeepGaze source</a></li>
+        <li>Instrument samples: Versilian Studios LLC and contributors · VCSL · <a href="https://creativecommons.org/publicdomain/zero/1.0/" target="_blank" rel="noopener noreferrer">CC0 1.0</a></li>
+      </ul>
+    </div>
+  </section>
+</body>
+</html>
