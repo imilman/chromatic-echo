@@ -42,11 +42,41 @@ const mapLayers = [
 let mapImage;
 let vectorShader = null, shaderFrame = 0;
 const shaderVersion='structure';
+const shaderStyle=document.querySelector('#shader-style');
+const watercolorControls=document.querySelector('#watercolor-controls');
+const mixControls=document.querySelector('#mix-controls');
+const mixGroups=document.querySelector('.mix-groups');
+const watercolorSliders=[...watercolorControls.querySelectorAll('input[type="range"]')];
+const watercolorSettings=()=>Object.fromEntries(watercolorSliders.map(input=>[input.id.slice('watercolor-'.length),input.valueAsNumber/50]));
+for(const input of watercolorSliders)input.addEventListener('input',()=>{
+  document.getElementById(input.id+'-value').textContent=input.value+'%';
+  scheduleVectorShader();
+});
+shaderStyle.addEventListener('change',()=>{
+  const watercolor=shaderStyle.value==='1';
+  watercolorControls.hidden=!watercolor;
+  mixControls.hidden=watercolor;
+  mixGroups.hidden=watercolor;
+  updatePaletteProgress();scheduleVectorShader();
+});
 const dnaControls=createDNAControls(scheduleVectorShader);
 const mixSettings=dnaControls.settings;
 let autoShaderSettings={falloffDist:100,bidpScale:.33,falloffCurve:.75};
-document.querySelector('#shader-randomize').addEventListener('click',()=>{
-  if(vectorShader) vectorShader.randomize(shaderVersion);
+const paletteButton=document.querySelector('#shader-randomize');
+const paletteProgress=paletteButton.querySelector('.palette-progress');
+function updatePaletteProgress(){
+  const progress=shaderStyle.value==='1' ? soundscape.watercolorPaletteProgress() : null;
+  paletteProgress.hidden=!progress;
+  paletteButton.dataset.waiting=String(Boolean(progress?.waiting));
+  paletteProgress.style.setProperty('--palette-progress',progress?.value ?? 0);
+  paletteButton.title=progress ? (progress.waiting ? 'Waiting for the next sounding figure' : 'Applying to the next sounding figure') : '';
+  paletteButton.setAttribute('aria-label',progress ? 'Change palette; waiting for the next sounding figure' : 'Change palette');
+}
+paletteButton.addEventListener('click',()=>{
+  if(!vectorShader)return;
+  vectorShader.randomize(shaderVersion);
+  if(shaderStyle.value==='1')soundscape.waitForWatercolorPalette();
+  updatePaletteProgress();
   scheduleVectorShader();
 });
 function applyAutoShaderSettings() {
@@ -80,7 +110,8 @@ function renderVectorShader(exportFullResolution=false) {
   if(!vectorShader) vectorShader=createVectorShader(colorSpaceView);
   if(!vectorShader) return false;
   const enabled=Object.fromEntries(names.map(name=>[name,markupVisible ? layerInputs[name].checked : Boolean(savedLayerState?.[name])]));
-  vectorShader.draw(lastResult?.result,lastResult?.width,lastResult?.height,enabled,colors,preview.getBoundingClientRect(),{version:shaderVersion,exportFullResolution,...autoShaderSettings,...mixSettings,composition:tonalMap?.composition,surfaceField:tonalMap?.raw.surfaceField,quietField:tonalMap?.raw.quietField,chromaField:tonalMap?.raw.chromaField,boundaryField:tonalMap?.raw.boundaryField,tonalField:tonalMap?.raw.field,maskPower:2-.85*soundVisualLevel,attentionGain:.10+.38*soundVisualLevel, soundVisualLevel,soundVisualActive:(soundPlaying || soundVisualPaused),soundDroneTime:soundscape.dronePhase(),soundVisualForSource:(soundPlaying || soundVisualPaused) ? soundscape.visualLevel : null,diagnostics:diagnosticsResult,imageId:requestId,sourceWidth:mapImage?.naturalWidth,sourceHeight:mapImage?.naturalHeight,gazePeaks:(markupVisible ? mapLayers[1].toggle.checked : savedLayerState?.gaze) && mapLayers[1].ready ? mapLayers[1].peaks : []});
+  vectorShader.draw(lastResult?.result,lastResult?.width,lastResult?.height,enabled,colors,preview.getBoundingClientRect(),{version:shaderVersion,artStyle:Number(shaderStyle.value),drawSoundContours:soundscape.drawContours,drawSoundGuides:soundscape.drawGuides,watercolorSettings:watercolorSettings(),fluidPlaying:soundPlaying,fluidPaused:soundVisualPaused,tonalMap,exportFullResolution,...autoShaderSettings,...mixSettings,composition:tonalMap?.composition,surfaceField:tonalMap?.raw.surfaceField,quietField:tonalMap?.raw.quietField,chromaField:tonalMap?.raw.chromaField,boundaryField:tonalMap?.raw.boundaryField,tonalField:tonalMap?.raw.field,maskPower:2-.85*soundVisualLevel,attentionGain:.10+.38*soundVisualLevel, soundVisualLevel,soundVisualActive:(soundPlaying || soundVisualPaused),soundDroneTime:soundscape.dronePhase(),soundVisualForSource:(soundPlaying || soundVisualPaused) ? soundscape.visualLevel : null,diagnostics:diagnosticsResult,imageId:requestId,sourceWidth:mapImage?.naturalWidth,sourceHeight:mapImage?.naturalHeight,gazePeaks:(markupVisible ? mapLayers[1].toggle.checked : savedLayerState?.gaze) && mapLayers[1].ready ? mapLayers[1].peaks : []});
+  updatePaletteProgress();
   return true;
 }
 function saveColorSpaceImage(){
@@ -279,11 +310,11 @@ const soundscape=createSoundscape(document.querySelector('#soundscape-view'),adv
 for(const mode of musicModes) mode.addEventListener('change',updateSoundscape);
 const soundButton=document.querySelector('#sound-play');let soundPlaying=false;
 function animateSoundVisual(time){soundVisualFrame=0;if(!soundPlaying)return;const target=soundscape.level(),dt=soundVisualTick ? Math.min(.1,(time-soundVisualTick)/1000) : 1/60;soundVisualTick=time;const rate=target>soundVisualLevel ? 9 : 2.5;soundVisualLevel+=(target-soundVisualLevel)*(1-Math.exp(-rate*dt));if(!colorSpaceView.hidden && time-soundVisualLast>33){soundVisualLast=time;scheduleVectorShader();}soundVisualFrame=requestAnimationFrame(animateSoundVisual);}
-function setSoundPlaying(playing){soundPlaying=playing;if(playing && !soundVisualFrame)soundVisualFrame=requestAnimationFrame(animateSoundVisual);if(!playing){cancelAnimationFrame(soundVisualFrame);soundVisualFrame=0;soundVisualTick=0;if(!soundVisualPaused)soundVisualLevel=0;scheduleVectorShader();}soundButton.setAttribute('aria-label',playing?'Pause sound':'Play sound');soundButton.title=playing?'Pause sound':'Play sound';soundButton.setAttribute('aria-pressed',String(playing));soundButton.querySelector('.sound-play-icon').hidden=playing;soundButton.querySelector('.sound-pause-icon').hidden=!playing;}
+function setSoundPlaying(playing){soundPlaying=playing;updatePaletteProgress();if(playing && !soundVisualFrame)soundVisualFrame=requestAnimationFrame(animateSoundVisual);if(!playing){cancelAnimationFrame(soundVisualFrame);soundVisualFrame=0;soundVisualTick=0;if(!soundVisualPaused)soundVisualLevel=0;scheduleVectorShader();}soundButton.setAttribute('aria-label',playing?'Pause sound':'Play sound');soundButton.title=playing?'Pause sound':'Play sound';soundButton.setAttribute('aria-pressed',String(playing));soundButton.querySelector('.sound-play-icon').hidden=playing;soundButton.querySelector('.sound-pause-icon').hidden=!playing;}
 function stopSoundscape(){soundVisualPaused=false;soundscape.stop();setSoundPlaying(false);}
 const mobileNoticeQuery=matchMedia('(max-width: 600px), (max-height: 500px) and (pointer: coarse)');
 mobileNoticeQuery.addEventListener('change',event=>{if(event.matches && (soundPlaying || soundVisualPaused)) stopSoundscape();});
-document.addEventListener('visibilitychange',()=>{if(document.hidden)stopSoundscape();});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stopSoundscape();else scheduleVectorShader();});
 window.addEventListener('pagehide',stopSoundscape);
 function updateSoundscape(){
   const music=requestedMusic();
@@ -740,6 +771,14 @@ function setFabOpen(open) {
   fab.classList.toggle('is-open',open); fabActions.inert=!open;
   fabActions.setAttribute('aria-hidden',String(!open)); fabButton.setAttribute('aria-expanded',String(open));
 }
+document.addEventListener('keydown', event=>{
+  if(event.code!=='KeyH' || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !panelsInitialized) return;
+  if(event.target.closest('input, textarea, select, button, a, [contenteditable]:not([contenteditable="false"])')) return;
+  event.preventDefault();
+  const hidden=document.body.classList.toggle('workspace-ui-hidden');
+  for(const element of [...floatingPanels, fab, document.querySelector('#about-button')]) element.inert=hidden;
+  if(hidden) setFabOpen(false);
+});
 fabButton.addEventListener('click',()=>setFabOpen(!fab.classList.contains('is-open')));
 document.addEventListener('click',event=>{if(fab.classList.contains('is-open') && !fab.contains(event.target)) setFabOpen(false);});
 document.addEventListener('keydown',event=>{if(event.key==='Escape'&&fab.classList.contains('is-open')){setFabOpen(false);fabButton.focus();}});

@@ -26,6 +26,7 @@
   <script defer src="analysis.js"></script>
   <script defer src="palette-vault.js"></script>
   <script defer src="vector-source.generated.js"></script>
+  <script defer src="fluid-watercolor.js"></script>
   <script defer src="vector-shader.js"></script>
   <script defer src="composition-field.js"></script>
   <script defer src="surface-analysis.js"></script>
@@ -67,9 +68,9 @@
       <div id="image-mode" class="image-mode" hidden>
         <button id="replace-button" class="btn btn-lg btn-circle replace-button" type="button" aria-label="Replace image" title="Replace image"><img id="replace-thumbnail" class="replace-thumbnail" alt=""></button>
         <div class="tabs tabs-box" role="tablist" aria-label="Image view">
-        <input class="tab" type="radio" name="image-mode" role="tab" aria-label="Original" value="source" checked>
-        <input class="tab" type="radio" name="image-mode" role="tab" aria-label="Color Space" value="color-space">
-        <input class="tab" type="radio" name="image-mode" role="tab" aria-label="Sound Scape" value="soundscape">
+        <label class="tab mode-tab" title="Original"><input class="sr-only" type="radio" name="image-mode" role="tab" aria-label="Original" value="source" checked><span class="mode-tab-text">Original</span><i data-lucide="image" aria-hidden="true"></i></label>
+        <label class="tab mode-tab" title="Color Space"><input class="sr-only" type="radio" name="image-mode" role="tab" aria-label="Color Space" value="color-space"><span class="mode-tab-text">Color Space</span><i data-lucide="spray-can" aria-hidden="true"></i></label>
+        <label class="tab mode-tab" title="Sound Scape"><input class="sr-only" type="radio" name="image-mode" role="tab" aria-label="Sound Scape" value="soundscape"><span class="mode-tab-text">Sound Scape</span><i data-lucide="music-2" aria-hidden="true"></i></label>
         </div>
         <button id="sound-play" class="btn btn-lg btn-circle sound-play" type="button" aria-label="Play sound" title="Play sound" aria-pressed="false"><span class="sound-play-icon"><i data-lucide="play"></i></span><span class="sound-pause-icon" hidden><i data-lucide="pause"></i></span></button>
       </div>
@@ -170,6 +171,22 @@
             <input type="radio" class="tab" name="mix-group" aria-label="Pigment" aria-controls="mix-pigment">
           </div>
         <div class="panel-content shader-controls">
+          <select id="shader-style" class="select select-sm" aria-label="Shader style">
+            <option value="0">Lumination</option>
+            <option value="1">Watercolor</option>
+            <option value="2" hidden disabled>Fauvism</option>
+            <option value="3" hidden disabled>Avant-garde</option>
+            <option value="4" hidden disabled>Expressionism</option>
+            <option value="5" hidden disabled>Linocut</option>
+          </select>
+          <div id="watercolor-controls" class="shader-controls" role="group" aria-label="Watercolor" hidden>
+            <label for="watercolor-flow">Flow <output id="watercolor-flow-value">50%</output></label>
+            <input id="watercolor-flow" class="range range-xs" type="range" min="0" max="100" value="50">
+            <label for="watercolor-fade">Paint fading <output id="watercolor-fade-value">50%</output></label>
+            <input id="watercolor-fade" class="range range-xs" type="range" min="0" max="100" value="50">
+            <label for="watercolor-grain">Granulation <output id="watercolor-grain-value">50%</output></label>
+            <input id="watercolor-grain" class="range range-xs" type="range" min="0" max="100" value="50">
+          </div>
           <div id="mix-controls">
             <div id="mix-space" class="shader-controls" role="group" aria-label="Space">
               <label for="composition-depth">Composition field <output id="composition-depth-value">50%</output></label>
@@ -197,7 +214,7 @@
             </div>
           </div>
           <div class="color-space-actions">
-            <button id="shader-randomize" class="btn btn-sm btn-neutral action-button" type="button">Change palette</button>
+            <button id="shader-randomize" class="btn btn-sm btn-neutral action-button" type="button"><span>Change palette</span><span class="palette-progress" aria-hidden="true" hidden></span></button>
             <button id="shader-save" class="btn btn-sm btn-neutral action-button" type="button">Save image</button>
           </div>
           <p id="shader-save-status" role="status" aria-live="polite" hidden></p>
@@ -245,7 +262,7 @@
     <div class="panel-content about-content">
       <p>Explore the colors, composition and tonal structure of an image, and experience it through Color Space and sound.</p>
       <p>Image analysis runs locally in your browser. Some optional tools and models are loaded from the internet.</p>
-      <p>Created by Egor Alekseev with AI assistance.<br><a class="about-contact" href="mailto:imilman8@gmail.com">Say hello!</a></p>
+      <p>Press <kbd class="kbd kbd-sm">H</kbd> to hide or show the panels.</p>
       <h3>Credits &amp; licenses</h3>
       <ul class="about-credits">
         <li>Icons: Lucide contributors · <a href="https://github.com/lucide-icons/lucide/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">ISC and icon credits</a></li>
@@ -256,6 +273,7 @@
         <li>Optional gaze model: <a href="https://github.com/matthias-k/DeepGaze/tree/c33b89f08016e41e68cec4e4d9f1a73a14211386" target="_blank" rel="noopener noreferrer">DeepGaze source</a></li>
         <li>Instrument samples: Versilian Studios LLC and contributors · VCSL · <a href="https://creativecommons.org/publicdomain/zero/1.0/" target="_blank" rel="noopener noreferrer">CC0 1.0</a></li>
       </ul>
+      <p class="about-author">Created by Egor Alekseev with AI assistance.<br><a class="about-contact" href="mailto:imilman8@gmail.com">Say hello!</a></p>
     </div>
   </section>
 </body>

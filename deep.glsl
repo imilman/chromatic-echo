@@ -108,8 +108,104 @@ vec3 sourceNoise(vec2 local,vec4 params){
    +cellularNoise(q*mix(14.0,29.0,params.y)+29.0)*mix(.04,.25,params.y);
  return vec3(grain,variation(local*1.65+vec2(23.0+params.z*5.0,37.0)),noise2(local*53.0+vec2(83.0,params.x*11.0))-.5);
 }
+uniform int artStyle;
+
+// Build a new composition from a small ensemble of marks. Input pixels never
+// select an output colour. The same source records drive Structure's lights.
+vec3 paintStudy(vec2 uv, vec2 p, vec2 aspect){
+ vec3 paper=vec3(.98,.945,.86), ink=vec3(.085,.064,.086);
+ vec3 pigments[3];
+ pigments[0]=encodeSrgb(palette1); pigments[1]=encodeSrgb(palette4); pigments[2]=encodeSrgb(palette2);
+ float contrast=structureTone.g, key=structureTone.r;
+ float beat=soundActive*soundLevel;
+ vec2 warp=vec2(noise2(p*3.8),noise2(p*3.8+29.0))-.5;
+ vec3 color=artStyle==2 ? mix(pigments[2],ink,.28) : paper;
+ float mass=0.0, nearest=10.0, nextDist=10.0;
+ vec2 stroke=vec2(.82,.57);
+ for(int i=0;i<7;i++){
+   float n=float(i), id=min(floor((n+.5)*sourceCount/7.0),max(0.0,sourceCount-1.0));
+   vec4 line=sourceTexel(id,0.0);
+   vec2 center=(line.xy+line.zw)*.5;
+   vec2 scatter=vec2(hash2(vec2(n,12.0)),hash2(vec2(n,27.0)));
+   vec2 site=mix(scatter,center,sourceCount>0.0 ? .46 : 0.0);
+   vec2 ref=sourceCount>0.0 ? center : scatter;
+   vec4 guide=texture2D(tonalField,ref);
+   float tone=mix(key,guide.r/max(.001,guide.a),tonalDepth*guide.a);
+   vec2 tensor=(texture2D(surfaceField,ref).ba*255.0-128.0)/127.0;
+   float theta=2.7*scatter.y+1.6*tone;
+   if(length(tensor)>.04) theta+=surfaceDepth*.5*atan(tensor.y,tensor.x);
+   vec2 axis=vec2(cos(theta),sin(theta)), crossAxis=vec2(-axis.y,axis.x);
+   float pulse=soundActive*sourceTexel(id,4.0).x;
+   site+=.10*compositionDepth*(texture2D(compositionField,ref).rg*2.0-1.0);
+   site+=.022*(pulse+beat)*axis*sin(droneTime*.8+n);
+   float span=(.16+.23*tone+.08*colorDensity)*(1.0+.30*pulse+.12*beat);
+   vec2 delta=p-site*aspect;
+   vec2 brush=vec2(dot(delta,axis),dot(delta,crossAxis));
+   float dist=length(brush*vec2(.78,1.35))/span;
+   vec3 dye=pigments[0];
+   if(i==1 || i==4) dye=pigments[1];
+   if(i==2 || i==5) dye=pigments[2];
+   if(artStyle==2){
+     // Overpaint broad, blunt swaths with bristles in each mark's own frame.
+     vec2 b=brush/span;
+     float bristle=noise2(vec2(b.x*2.5,b.y*41.0)+n);
+     float shape=pow(abs(b.x)*.78,3.0)+pow(abs(b.y+.22*sin(b.x*2.4))*1.65,3.0);
+     float cover=1.0-smoothstep(.85,1.04,shape+.22*bristle);
+     color=mix(color,dye*(.87+.18*bristle),cover);
+   }else if(artStyle==3){
+     float plane=max(abs(brush.x),.45*abs(brush.x)+abs(brush.y)*(1.1+contrast))/span;
+     nextDist=min(nextDist,max(nearest,plane));
+     if(plane<nearest){
+       nearest=plane;
+       color=brush.x+brush.y*(1.0+contrast)>0.0 ? dye : mix(paper,ink,step(tone,.46)*.95);
+     }
+   }else{
+     float weight=exp(-dist*dist*1.6);
+     mass+=weight*(.5+.5*tone);
+     stroke+=weight*axis*(1.4+pulse);
+   }
+ }
+ if(artStyle==3) color=mix(ink,color,smoothstep(.004,.020,nextDist-nearest));
+ if(artStyle>=4){
+   float bend=dot(stroke,p)+.22*noise2(p*3.0)+.16*mass+.024*beat;
+   if(artStyle==4){
+     float curl=sin(bend*22.0+mass*3.0);
+     float ridge=noise2(vec2(bend*64.0+curl*1.5,p.y*6.0));
+     vec3 ground=mix(pigments[2],pigments[0],smoothstep(.03,.95,mass));
+     color=mix(ground,ink,smoothstep(.38,.85,ridge+.16*curl));
+     color=mix(color,mix(paper,pigments[1],.67),smoothstep(.73,.93,ridge)*(.45+.3*mass));
+   }else{
+     // Regional negative space controls where the plate is carved, not a silhouette.
+     vec2 quietUV=mix(vec2(.5),uv,.72)+warp*.10;
+     float calm=quietDepth*(texture2D(quietField,quietUV+vec2(.07,0)).r+
+                  texture2D(quietField,quietUV-vec2(.07,0)).r)*.5;
+     float width=clamp(.17+.92*calm+.24*sin(mass*4.0)-.14*mass,.025,.97);
+     float cut=abs(sin(bend*105.0+.6*noise2(p*39.0)));
+     color=mix(ink,paper,1.0-smoothstep(width-.035,width+.035,cut));
+   }
+ }
+ return color+(noise2(p*420.0)-.5)*.022+(shadowLevel-.5)*.08;
+}
+
 void main(){
  vec2 uv=vec2(gl_FragCoord.x,resolution.y-gl_FragCoord.y)/resolution, aspect=resolution/min(resolution.x,resolution.y),p=uv*aspect;
+ if(artStyle==1){
+   vec3 figures=texture2D(boundaryTexture,uv).rgb;
+   vec3 boxes=texture2D(chromaField,uv).rgb;
+   vec3 faces=texture2D(compositionField,uv).rgb;
+   // Broad, gentle bends keep line washes fluid without sharp zigzags.
+   vec2 q=uv*aspect;
+   vec2 warp=vec2(gradientNoise(q*1.25+vec2(droneTime*.04,7.0)),
+                  gradientNoise(q*1.25+vec2(19.0,-droneTime*.035)));
+   warp+=.08*vec2(gradientNoise(q*2.5+vec2(31.0,3.0)),
+                  gradientNoise(q*2.5+vec2(5.0,37.0)));
+   vec3 lines=texture2D(edgeField,uv+.075*warp/aspect).rgb;
+   vec3 result=figures*boxes*faces*lines;
+   if(soundActive<.5)result*=texture2D(quietField,uv).rgb;
+   gl_FragColor=vec4(soundActive<.5 ? encodeSrgb(result) : result,1.0);
+   return;
+ }
+ if(artStyle!=0){gl_FragColor=vec4(paintStudy(uv,p,aspect),1.0);return;}
  vec4 structure=structureEnabled>.5 ? structureMap : vec4(0.0,0.0,.5,.5);
  vec4 tone=structureEnabled>.5 ? structureTone : vec4(.5,0.0,0.0,1.0);
  // Image-space controls affect illumination, never replace pigment with source RGB.

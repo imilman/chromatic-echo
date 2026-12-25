@@ -39,6 +39,13 @@ function createVectorShader(canvas) {
   let deepLightSettings=new Map();
   let structurePaletteCache=null,structurePaletteImage=null,structureDiagnostics=null,structureLightSettings=new Map();
   let textureImageId, structureTextureSeed;
+  // Pigment-only palettes inspired by the supplied Kandinsky and Miró references.
+  const watercolorPalettes=[
+    ['#e8b72e','#db5340','#286ca5','#9960a4','#6d8d7b','#d47c46'],
+    ['#e7bd1b','#d94129','#3b93aa','#168166','#cf7832','#8fa06b'],
+    ['#e4b740','#c44f46','#5689bd','#a87ab3','#6e9f94','#db9660'],
+    ['#f0c731','#d5523a','#4187a0','#28846b','#bc6b45','#849eb6']
+  ];
   // Approximate Itten's twelve RYB wheel positions with display HSV angles.
   // Six wheel steps pair red/green, orange/blue and yellow/violet.
   const wheelHues=[0,15,30,45,60,90,120,170,240,265,285,325,360];
@@ -175,17 +182,87 @@ function createVectorShader(canvas) {
   const toneProgram=makeProgram(sourceFor('TONE'));
   const sampleProgram=makeProgram(sourceFor('SAMPLE'));
   const spaceProgram=makeProgram(sourceFor('SPACE'));
+  const fluidDisplay=makeProgram(`
+    precision highp float;
+    uniform sampler2D image;
+    uniform sampler2D guides;
+    uniform vec2 resolution;
+    uniform float textureTime;
+    uniform float textureStrength;
+    float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+    float noise(vec2 p){
+      vec2 i=floor(p),f=fract(p);
+      f=f*f*(3.0-2.0*f);
+      return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),
+                 mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);
+    }
+    void main(){
+      vec2 uv=vec2(gl_FragCoord.x,resolution.y-gl_FragCoord.y)/resolution;
+      vec3 c=texture2D(image,uv).rgb;
+      vec2 p=uv*resolution/min(resolution.x,resolution.y);
+      // Crossfade between independent noise seeds without a visible reset.
+      float seedTime=textureTime*.4;
+      float seed=floor(seedTime);
+      float blend=smoothstep(0.0,1.0,fract(seedTime));
+      vec2 seedOffset=vec2(37.17,91.31);
+      vec2 drift=vec2(textureTime*.13,textureTime*.08);
+      float grainA=noise(p*230.0+drift+seed*seedOffset)
+                 +.55*noise(p*510.0-drift*.7+seed*seedOffset);
+      float grainB=noise(p*230.0+drift+(seed+1.0)*seedOffset)
+                 +.55*noise(p*510.0-drift*.7+(seed+1.0)*seedOffset);
+      float granulation=mix(grainA,grainB,blend);
+      float pigment=clamp(length(vec3(1.0)-c)*1.8,0.0,1.0);
+      // Compare a wider neighborhood to identify the interior of broad washes.
+      vec2 span=vec2(.045)*min(resolution.x,resolution.y)/resolution;
+      vec3 left=texture2D(image,uv-vec2(span.x,0.0)).rgb;
+      vec3 right=texture2D(image,uv+vec2(span.x,0.0)).rgb;
+      vec3 top=texture2D(image,uv-vec2(0.0,span.y)).rgb;
+      vec3 bottom=texture2D(image,uv+vec2(0.0,span.y)).rgb;
+      float difference=(length(left-c)+length(right-c)+length(top-c)+length(bottom-c))*.25;
+      float interior=pigment*(1.0-smoothstep(.025,.16,difference));
+      // Vary pigment luminance proportionally, preserving its local hue.
+      float variation=(granulation-.775)*.10*textureStrength*pigment*(1.0-.8*interior);
+      c=clamp(c*(1.0+variation),0.0,1.0);
+      // Guides stay behind the paint and disappear as pigment covers them.
+      vec3 guide=texture2D(guides,uv).rgb;
+      c*=mix(guide,vec3(1.0),smoothstep(.03,.45,pigment));
+      vec3 srgb=mix(12.92*c,1.055*pow(max(c,0.0),vec3(1.0/2.4))-.055,step(vec3(.0031308),c));
+      gl_FragColor=vec4(srgb,1.0);
+    }`);
+  const fluid=createWatercolorFluid(), fluidTexture=gl.createTexture();
+  let fluidTextureTime=0, fluidTextureTick=null;
   if(vertex) gl.deleteShader(vertex);
-  if(!equationSpace || !deepProgram || !combinedProgram || !lightProgram || !toneProgram || !sampleProgram || !spaceProgram) return null;
+  if(!fluidDisplay || !equationSpace || !deepProgram || !combinedProgram || !lightProgram || !toneProgram || !sampleProgram || !spaceProgram) return null;
   const buffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
   const locations=(program,names)=>Object.fromEntries(names.map(name=>[name,gl.getUniformLocation(program,name)]));
+  const soundShapesTexture=gl.createTexture();
+  const soundShapesCanvas=document.createElement('canvas');
+  const soundShapesContext=soundShapesCanvas.getContext('2d');
+  const guideCanvas=document.createElement('canvas');
+  const guideContext=guideCanvas.getContext('2d');
+  const guideTexture=gl.createTexture();
+  const lineMotionCanvas=document.createElement('canvas');
+  const lineMotionContext=lineMotionCanvas.getContext('2d');
+  const linePaintCanvas=document.createElement('canvas');
+  const linePaintContext=linePaintCanvas.getContext('2d');
+  const linePaintTexture=gl.createTexture();
+  const lineEraserCanvas=document.createElement('canvas');
+  const lineEraserContext=lineEraserCanvas.getContext('2d');
+  const eraserCanvas=document.createElement('canvas');
+  const eraserContext=eraserCanvas.getContext('2d');
+  const boxShapesCanvas=document.createElement('canvas');
+  const boxShapesContext=boxShapesCanvas.getContext('2d');
+  const boxShapesTexture=gl.createTexture();
+  const faceShapesCanvas=document.createElement('canvas');
+  const faceShapesContext=faceShapesCanvas.getContext('2d');
+  const faceShapesTexture=gl.createTexture();
   const uDefault=locations(lightProgram,['pencilAngle','pencilSpacing','pencilLength','pencilCurve','pencilEdgeNoise','pencilEdgeSoftness','pencilDensity','pencilMode','pencilPixelRatio','boxShadow','resolution','shape','color','intensity','falloffDist','bidpScale','falloffCurve','pixelRatio','isPoint','pointRadius','flowMode']);
   const compositeDefault=locations(combinedProgram,['pencilVisible','shadowLevel','classicMix','attentionGain','resolution','lightBuffer','flowBuffer','gazeCount','gaze0','gaze1','gaze2']);
   const tone=locations(toneProgram,['resolution','exposure','lightBuffer','background','vibrance','ambient0','ambient1','ambient2','ambient3','temperatureShares','toneShares','gaze0','gaze1','gaze2','gazeCount','flowMode']);
   const sample=locations(sampleProgram,['lightBuffer','background','ambient0','ambient1','ambient2','ambient3','temperatureShares','flowMode']);
   const spaceDefault=locations(spaceProgram,['pencilAngle','pencilSpacing','pencilLength','pencilCurve','pencilEdgeNoise','pencilEdgeSoftness','pencilDensity','pencilMode','pencilPixelRatio','shapeCircles[0]','shapeBoxes[0]','circleCount','boxCount','maskPower','resolution','palette0','palette1','palette2','palette3','anchors[0]','anchorCount','boundaries[0]','boundaryCount','exposure','vibrance','gaze0','gaze1','gaze2','gazeCount','edgeCharacter','combinedMode']);
   const equationSpaceUniforms=locations(equationSpace,[...Object.keys(spaceDefault),'sources','sourceCount','sourceTextureWidth','palettePhase','falloffDist','bidpScale','falloffCurve','pixelRatio','intensity']);
-  const deepUniforms=locations(deepProgram,[...Object.keys(spaceDefault),'palette4','palette5','colorSeparation','colorDensity','sources','sourceCount','lightSourceCount','sourceTextureWidth','falloffDist','bidpScale','falloffCurve','pixelRatio','intensity','shadowLevel','classicMix','attentionGain','textureSeed','detailLevel','structureMap','compositionField','compositionDepth','structureTone','surfaceField','surfaceDepth','tonalField','tonalDepth','edgeField','boundaryDepth','chromaField','chromaDepth','quietField','quietDepth','structureEnabled','soundLevel','soundActive','droneTime','boundaryTexture','boundaryTextureWidth','relations[0]','relationParams[0]','relationColorsA[0]','relationColorsB[0]','relationCount']);
+  const deepUniforms=locations(deepProgram,[...Object.keys(spaceDefault),'palette4','palette5','artStyle','colorSeparation','colorDensity','sources','sourceCount','lightSourceCount','sourceTextureWidth','falloffDist','bidpScale','falloffCurve','pixelRatio','intensity','shadowLevel','classicMix','attentionGain','textureSeed','detailLevel','structureMap','compositionField','compositionDepth','structureTone','surfaceField','surfaceDepth','tonalField','tonalDepth','edgeField','boundaryDepth','chromaField','chromaDepth','quietField','quietDepth','structureEnabled','soundLevel','soundActive','droneTime','boundaryTexture','boundaryTextureWidth','relations[0]','relationParams[0]','relationColorsA[0]','relationColorsB[0]','relationCount']);
   const floatTexture=gl.getExtension('OES_texture_float'), floatBuffer=gl.getExtension('WEBGL_color_buffer_float'), floatBlend=gl.getExtension('EXT_float_blend');
   const type=floatTexture && floatBuffer && floatBlend ? gl.FLOAT : gl.UNSIGNED_BYTE;
   const equationTexture=gl.createTexture(),boundaryTexture=gl.createTexture();
@@ -252,8 +329,12 @@ function createVectorShader(canvas) {
     }
     // Analysis dimensions are downsampled; render from the original image size.
     const fullWidth=(settings.sourceWidth || width || 1)*2, fullHeight=(settings.sourceHeight || height || 1)*2;
-    // During playback cap the costly animated buffer; restore full detail on pause.
-    const animationFit=settings.soundVisualActive && !settings.exportFullResolution ? Math.min(1,900/Math.max(fullWidth,fullHeight)) : 1;
+    // Watercolor preview keeps screen detail without rendering at export size.
+    const previewLimit=settings.artStyle===1
+      ? Math.max(900,Math.ceil(Math.max(rect.width,rect.height)*Math.min(devicePixelRatio||1,2)))
+      : 900;
+    const animationFit=(settings.soundVisualActive || settings.artStyle===1) && !settings.exportFullResolution
+      ? Math.min(1,previewLimit/Math.max(fullWidth,fullHeight)) : 1;
     const targetWidth=Math.max(1,Math.round(fullWidth*animationFit)), targetHeight=Math.max(1,Math.round(fullHeight*animationFit));
     const viewportLimit=gl.getParameter(gl.MAX_VIEWPORT_DIMS);
     const textureLimit=gl.getParameter(gl.MAX_TEXTURE_SIZE), renderLimit=gl.getParameter(gl.MAX_RENDERBUFFER_SIZE);
@@ -409,6 +490,64 @@ function createVectorShader(canvas) {
           gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
           gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,Math.max(1,boundaries.length),1,0,gl.RGBA,gl.UNSIGNED_BYTE,boundaryBytes);
           gl.uniform1i(space.boundaryTexture,5);gl.uniform1f(space.boundaryTextureWidth,Math.max(1,boundaries.length));
+          if(settings.artStyle===1){
+            // Canvas stores numeric linear-RGB values; the final pass encodes sRGB.
+            const watercolorColors=watercolorPalettes[variation%watercolorPalettes.length].map(hex=>{
+              const rgb=[1,3,5].map(offset=>parseInt(hex.slice(offset,offset+2),16)/255);
+              return 'rgb('+rgb.map(value=>{
+                const linear=value<=.04045 ? value/12.92 : ((value+.055)/1.055)**2.4;
+                return Math.round(linear*255);
+              }).join(',')+')';
+            });
+            if(soundShapesCanvas.width!==cw || soundShapesCanvas.height!==ch){
+              soundShapesCanvas.width=cw;
+              soundShapesCanvas.height=ch;
+            }
+            soundShapesContext.fillStyle='#fff';
+            soundShapesContext.fillRect(0,0,cw,ch);
+            settings.drawSoundContours(soundShapesContext,cw,ch,Math.min(devicePixelRatio||1,2),true,'other',watercolorColors);
+            const lineWidth=Math.max(2,Math.round(384*cw/Math.max(cw,ch)));
+            const lineHeight=Math.max(2,Math.round(384*ch/Math.max(cw,ch)));
+            if(lineMotionCanvas.width!==lineWidth || lineMotionCanvas.height!==lineHeight){
+              lineMotionCanvas.width=lineWidth;lineMotionCanvas.height=lineHeight;
+            }
+            lineMotionContext.clearRect(0,0,lineWidth,lineHeight);
+            settings.drawSoundContours(lineMotionContext,lineWidth,lineHeight,1,true,'lines',watercolorColors);
+            if(linePaintCanvas.width!==cw || linePaintCanvas.height!==ch){
+              linePaintCanvas.width=cw;linePaintCanvas.height=ch;
+            }
+            linePaintContext.fillStyle='#fff';
+            linePaintContext.fillRect(0,0,cw,ch);
+            settings.drawSoundContours(linePaintContext,cw,ch,Math.min(devicePixelRatio||1,2),true,'linePaint',watercolorColors);
+            if(lineEraserCanvas.width!==lineWidth || lineEraserCanvas.height!==lineHeight){
+              lineEraserCanvas.width=lineWidth;lineEraserCanvas.height=lineHeight;
+            }
+            lineEraserContext.clearRect(0,0,lineWidth,lineHeight);
+            settings.drawSoundContours(lineEraserContext,lineWidth,lineHeight,1,true,'eraserLines',watercolorColors);
+            if(eraserCanvas.width!==lineWidth || eraserCanvas.height!==lineHeight){
+              eraserCanvas.width=lineWidth;eraserCanvas.height=lineHeight;
+            }
+            eraserContext.clearRect(0,0,lineWidth,lineHeight);
+            settings.drawSoundContours(eraserContext,lineWidth,lineHeight,1,true,'eraser',watercolorColors);
+            if(boxShapesCanvas.width!==cw || boxShapesCanvas.height!==ch){
+              boxShapesCanvas.width=cw;boxShapesCanvas.height=ch;
+            }
+            boxShapesContext.fillStyle='#fff';
+            boxShapesContext.fillRect(0,0,cw,ch);
+            settings.drawSoundContours(boxShapesContext,cw,ch,Math.min(devicePixelRatio||1,2),true,'boxes',watercolorColors);
+            if(faceShapesCanvas.width!==cw || faceShapesCanvas.height!==ch){
+              faceShapesCanvas.width=cw;faceShapesCanvas.height=ch;
+            }
+            faceShapesContext.fillStyle='#fff';
+            faceShapesContext.fillRect(0,0,cw,ch);
+            settings.drawSoundContours(faceShapesContext,cw,ch,Math.min(devicePixelRatio||1,2),true,'faces',watercolorColors);
+            gl.bindTexture(gl.TEXTURE_2D,soundShapesTexture);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+            gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,soundShapesCanvas);
+          }
           const structure=settings.diagnostics?.structureMap;
           // Like structureTone, structureMap is a single RGBA statistic.
           gl.uniform4f(space.structureMap,(structure?.[0]??0)/255,(structure?.[1]??0)/255,(structure?.[2]??128)/255,(structure?.[3]??128)/255);
@@ -439,6 +578,7 @@ function createVectorShader(canvas) {
           const field=settings.tonalField;
           gl.activeTexture(gl.TEXTURE6);
           gl.bindTexture(gl.TEXTURE_2D,tonalTexture);
+          gl.uniform1i(space.artStyle,settings.artStyle || 0);
           if(uploadedField!==field){
             gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
             gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
@@ -459,6 +599,14 @@ function createVectorShader(canvas) {
             gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
             gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,edges?width:1,edges?height:1,0,gl.RGBA,gl.UNSIGNED_BYTE,edges || new Uint8Array(4));
             uploadedEdges=edges;
+          }
+          if(settings.artStyle===1){
+            gl.bindTexture(gl.TEXTURE_2D,linePaintTexture);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+            gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,linePaintCanvas);
           }
           gl.uniform1i(space.edgeField,7);
           gl.uniform1f(space.boundaryDepth,edges ? settings.boundaryDepth : 0);
@@ -488,6 +636,38 @@ function createVectorShader(canvas) {
             gl.pixelStorei(gl.UNPACK_ALIGNMENT,4);
             uploadedQuiet=quiet;
           }
+          if(settings.artStyle===1){
+            gl.activeTexture(gl.TEXTURE1);
+            gl.bindTexture(gl.TEXTURE_2D,boxShapesTexture);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+            gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,boxShapesCanvas);
+            gl.activeTexture(gl.TEXTURE3);
+            gl.bindTexture(gl.TEXTURE_2D,faceShapesTexture);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+            gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,faceShapesCanvas);
+
+          }
+          if(settings.artStyle===1){
+            if(guideCanvas.width!==cw || guideCanvas.height!==ch){
+              guideCanvas.width=cw;guideCanvas.height=ch;
+            }
+            guideContext.fillStyle='#fff';
+            guideContext.fillRect(0,0,cw,ch);
+            settings.drawSoundGuides(guideContext,cw,ch,scale);
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D,guideTexture);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+            gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,guideCanvas);
+          }
           gl.uniform1i(space.quietField,0);
           gl.uniform1f(space.quietDepth,quiet ? settings.quietDepth : 0);
           const relationCoords=new Float32Array(24),relationParams=new Float32Array(18),relationColorsA=new Float32Array(18),relationColorsB=new Float32Array(18);
@@ -504,7 +684,7 @@ function createVectorShader(canvas) {
           if(settings.version==='structure' && (structureTextureSeed===undefined || textureImageId!==settings.imageId)) {
             textureImageId=settings.imageId;structureTextureSeed=stream('texture')()*1000;
           }
-          gl.uniform1f(space.soundLevel,0);gl.uniform1f(space.soundActive,settings.soundVisualActive ? 1 : 0);gl.uniform1f(space.droneTime,settings.soundDroneTime || 0);gl.uniform1f(space.textureSeed,settings.version==='structure' ? structureTextureSeed : palette.textureSeed);
+          gl.uniform1f(space.soundLevel,settings.artStyle ? soundLevel : 0);gl.uniform1f(space.soundActive,settings.soundVisualActive ? 1 : 0);gl.uniform1f(space.droneTime,settings.soundDroneTime || 0);gl.uniform1f(space.textureSeed,settings.version==='structure' ? structureTextureSeed : palette.textureSeed);
           const fine=settings.diagnostics?.fine || 0,coarse=settings.diagnostics?.coarse || 0;
           gl.uniform1f(space.detailLevel,Math.max(0,Math.min(1,fine/Math.max(.001,fine+coarse))));
           gl.uniform3fv(space['shapeCircles[0]'],circles);gl.uniform4fv(space['shapeBoxes[0]'],boxes);
@@ -525,7 +705,37 @@ function createVectorShader(canvas) {
         gl.uniform1f(space.falloffCurve,settings.falloffCurve ?? 2);gl.uniform1f(space.pixelRatio,scale);
         const count=['vertical','horizontal','diagonal','points',...(settings.version==='structure' ? [] : ['faces','objects'])].reduce((sum,name)=>sum+(enabled[name]?(result?.[name] || []).length:0),0);
         gl.uniform1f(space.intensity,1/Math.sqrt(Math.max(1,count/4)));
-        gl.drawArrays(gl.TRIANGLE_STRIP,0,4);return;
+        gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+        if(settings.artStyle===1){
+          const now=performance.now();
+          if(settings.fluidPlaying && !settings.exportFullResolution){
+            if(fluidTextureTick!==null)fluidTextureTime+=Math.min(.1,Math.max(0,(now-fluidTextureTick)/1000));
+            fluidTextureTick=now;
+          } else {
+            fluidTextureTick=null;
+            if(!settings.fluidPaused && !settings.fluidPlaying)fluidTextureTime=0;
+          }
+          const fluidFrame=fluid.update(canvas,performance.now(),settings.fluidPlaying && !settings.exportFullResolution,settings.imageId,!settings.fluidPlaying && !settings.fluidPaused,settings.surfaceField,width,height,lineMotionCanvas,eraserCanvas,lineEraserCanvas,settings.watercolorSettings?.flow ?? 1,settings.watercolorSettings?.fade ?? 1);
+          if(settings.fluidPlaying || settings.fluidPaused){
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D,fluidTexture);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+            gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,fluidFrame);
+            gl.useProgram(fluidDisplay);bindPosition(fluidDisplay);
+            gl.uniform1i(gl.getUniformLocation(fluidDisplay,'image'),0);
+            gl.activeTexture(gl.TEXTURE1);
+            gl.bindTexture(gl.TEXTURE_2D,guideTexture);
+            gl.uniform1i(gl.getUniformLocation(fluidDisplay,'guides'),1);
+            gl.uniform2f(gl.getUniformLocation(fluidDisplay,'resolution'),cw,ch);
+            gl.uniform1f(gl.getUniformLocation(fluidDisplay,'textureTime'),fluidTextureTime);
+            gl.uniform1f(gl.getUniformLocation(fluidDisplay,'textureStrength'),settings.watercolorSettings?.grain ?? 1);
+            gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+          }
+        }
+        return;
       }
       const gazePeaks=settings.gazePeaks || [];
       if(combined) {

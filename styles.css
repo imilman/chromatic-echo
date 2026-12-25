@@ -1033,6 +1033,25 @@ body.workspace-loaded :is(.pose-status, .message) {
     margin-top: 16px;
 }
 .color-space-actions .action-button { margin-top: 0; }
+#shader-randomize { position: relative; overflow: hidden; }
+#shader-randomize > span:first-child { position: relative; z-index: 1; }
+.palette-progress {
+    position: absolute;
+    left: 0; bottom: 0;
+    height: 3px;
+    width: calc(var(--palette-progress, 0) * 100%);
+    background: currentColor;
+    opacity: .8;
+}
+.palette-progress[hidden] { display: none; }
+#shader-randomize[data-waiting="true"] .palette-progress {
+    width: 24%;
+    animation: palette-wait 1.4s ease-in-out infinite alternate;
+}
+@keyframes palette-wait { from { transform: translateX(0); } to { transform: translateX(320%); } }
+@media (prefers-reduced-motion: reduce) {
+    #shader-randomize[data-waiting="true"] .palette-progress { animation: none; }
+}
 
 @keyframes intro-shade { from { opacity: 0; } }
 
@@ -1087,6 +1106,8 @@ body.workspace-loaded .image-frame.frame-resizing #preview {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   width: 100%;
 }
+.mix-groups[hidden] { display: none; }
+
 .mix-groups .tab { width: 100%; padding-inline: 4px; font-size: 13px; }
 
 #dna-dialog button {
@@ -1183,3 +1204,22 @@ body.workspace-loaded .image-frame.frame-resizing #preview {
     .mobile-notice img { display: block; width: min(260px, 75vw); height: auto; }
     .mobile-notice p { max-width: 320px; margin: 0; color: color-mix(in oklab, var(--color-base-content) 72%, transparent); font-size: 15px; line-height: 1.6; }
 }
+
+/* The view tabs remain square while retaining their accessible radio labels. */
+ .image-mode .mode-tab { position: relative; display: flex; align-items: center; justify-content: center; cursor: pointer; width: 112px; height: 40px; padding: 0; overflow: hidden; transition: width .45s ease; }
+.image-mode .mode-tab:first-child { width: 88px; }
+.image-mode .mode-tab-text, .image-mode .mode-tab svg { position: absolute; transition: opacity .25s ease, transform .45s ease; }
+.image-mode .mode-tab svg { width: 20px; height: 20px; opacity: 0; transform: scale(.8); }
+body.workspace-ui-hidden .image-mode .mode-tab { width: 40px; }
+body.workspace-ui-hidden .image-mode .mode-tab svg { opacity: 1; transform: scale(1); }
+body.workspace-ui-hidden .image-mode .mode-tab-text { opacity: 0; transform: scale(.8); }
+@media (prefers-reduced-motion: reduce) { .image-mode .mode-tab, .image-mode .mode-tab-text, .image-mode .mode-tab svg { transition: none; } }
+.image-mode .mode-tab:has(input:checked) { background: var(--color-base-100); box-shadow: 0 1px 3px #0002; }
+.image-mode .mode-tab:has(input:focus-visible) { outline: 2px solid currentColor; outline-offset: 2px; }
+body :is(.floating-panel, .panel-fab, #about-button) { transition: opacity .45s ease, transform .45s ease; }
+body.workspace-ui-hidden :is(.floating-panel, .panel-fab, #about-button) { opacity: 0; pointer-events: none; }
+body.workspace-ui-hidden .floating-panel { transform: translateX(36px); }
+body.workspace-ui-hidden :is(#panel-colors, #panel-diagnostics, #panel-artwork-dna, #about-dialog) { transform: translateX(-36px); }
+@media (prefers-reduced-motion: reduce) { body :is(.floating-panel, .panel-fab, #about-button) { transition: none; } }
+
+.about-content .about-author { margin-top: 16px; }

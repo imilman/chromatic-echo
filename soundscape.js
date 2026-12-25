@@ -167,8 +167,10 @@ function createSoundscape(canvas, onEnsembleComplete, onPhrase=()=>{}) {
   const activeVoices=new Set(), visualStates=new Map(), lastSpatialNote=new Map(), maxVoices=24;
   let completedPhrases=0, transportVersion=0;
   let instrumentBuffers=null, phrase=null, phraseNumber=0, nextNoteAt=0, padPhase=0, bridgeAt=Infinity, lastLeadDegree;
+  const delayFeedback=.13;
   let volume=.90, echo=.25, tempo=70, generation=0, character='auto', mode='auto', instrumentSet='classic', reflective=false, root=110, padVoices=[], padGain=null, ensemble=null, interpretation=null, soundPalette=null, soundPaletteImage;
   const waveSpeed=.22/2.6;
+  let watercolorColorIndex=0, watercolorFigureCounts=new Map(), watercolorLineIndex=0, pendingWatercolorNotes=[], paletteWait=null;
   const clamp=x=>Math.max(0,Math.min(1,x));
   const types=['vertical','horizontal','diagonal','points','faces','objects'];
   const colors=['#9ec5ff','#9ce2d1','#c5a8f4','#f6d599','#f3b5b4','#b9cfa7','#f5dfff'];
@@ -238,13 +240,51 @@ function createSoundscape(canvas, onEnsembleComplete, onPhrase=()=>{}) {
     if(canvas.width!==w || canvas.height!==h){canvas.width=w;canvas.height=h;}
     ctx2d.clearRect(0,0,w,h);ctx2d.fillStyle='#101c29';ctx2d.fillRect(0,0,w,h);
     const glow=ctx2d.createRadialGradient(w*.5,h*.46,0,w*.5,h*.46,Math.max(w,h)*.75);glow.addColorStop(0,'#203c50');glow.addColorStop(1,'#101621');ctx2d.fillStyle=glow;ctx2d.fillRect(0,0,w,h);
+    drawContours(ctx2d,w,h,dpr);
+    if(playing) frame=requestAnimationFrame(draw);
+  }
+  function drawGuides(ctx,w,h,pixelRatio){
+    ctx.save();
+    ctx.strokeStyle='#c7c7c7';
+    ctx.lineWidth=Math.max(1,pixelRatio);
+    for(const source of [...sources,...reflectors]){
+      ctx.beginPath();
+      if(source.shape==='line'){
+        ctx.moveTo(source.x1*w,source.y1*h);
+        ctx.lineTo(source.x2*w,source.y2*h);
+      } else if(source.shape==='circle'){
+        ctx.arc(source.x*w,source.y*h,source.radius*Math.min(w,h),0,Math.PI*2);
+      } else {
+        ctx.rect(source.x1*w,source.y1*h,(source.x2-source.x1)*w,(source.y2-source.y1)*h);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  function drawContours(ctx2d,w,h,dpr,filled=false,shapeGroup=null,palette=null){
+    ctx2d.save();
+    if(filled)ctx2d.globalCompositeOperation='multiply';
     // A stroked shape expanded by the wave radius is its outward wavefront:
     // capsules for segments, circles for centres, rounded rectangles for boxes.
     function contour(source,offset){
       ctx2d.beginPath();
       if(source.shape==='line'){
         const ax=source.x1*w,ay=source.y1*h,bx=source.x2*w,by=source.y2*h;
-        if(offset<.5){ctx2d.moveTo(ax,ay);ctx2d.lineTo(bx,by);}
+        if(offset<.5 && !filled){ctx2d.moveTo(ax,ay);ctx2d.lineTo(bx,by);}
+        else if(offset<.5){
+          const dx=bx-ax,dy=by-ay,length=Math.hypot(dx,dy);
+          if(length<.01)return;
+          const nx=-dy/length,ny=dx/length;
+          const startWidth=Math.max(2,Math.min(w,h)*.012)*.5;
+          const endWidth=startWidth*.04;
+          ctx2d.moveTo(ax+nx*startWidth,ay+ny*startWidth);
+          ctx2d.lineTo(bx+nx*endWidth,by+ny*endWidth);
+          ctx2d.lineTo(bx-nx*endWidth,by-ny*endWidth);
+          ctx2d.lineTo(ax-nx*startWidth,ay-ny*startWidth);
+          ctx2d.closePath();
+          ctx2d.fill();
+          return;
+        }
         else {const angle=Math.atan2(by-ay,bx-ax);ctx2d.arc(ax,ay,offset,angle+Math.PI/2,angle+Math.PI*1.5);ctx2d.arc(bx,by,offset,angle-Math.PI/2,angle+Math.PI/2);ctx2d.closePath();}
       } else if(source.shape==='circle') ctx2d.arc(source.x*w,source.y*h,source.radius*Math.min(w,h)+offset,0,Math.PI*2);
       else {
@@ -252,28 +292,98 @@ function createSoundscape(canvas, onEnsembleComplete, onPhrase=()=>{}) {
         if(offset<.5)ctx2d.rect(x,y,bw,bh);
         else {ctx2d.moveTo(x,y-offset);ctx2d.lineTo(x+bw,y-offset);ctx2d.arc(x+bw,y,offset,-Math.PI/2,0);ctx2d.lineTo(x+bw+offset,y+bh);ctx2d.arc(x+bw,y+bh,offset,0,Math.PI/2);ctx2d.lineTo(x,y+bh+offset);ctx2d.arc(x,y+bh,offset,Math.PI/2,Math.PI);ctx2d.lineTo(x-offset,y);ctx2d.arc(x,y,offset,Math.PI,Math.PI*1.5);ctx2d.closePath();}
       }
-      ctx2d.stroke();
+      if(filled && (source.shape==='box' || source.shape==='circle')){
+        const circle=source.shape==='circle';
+        const centerX=circle ? source.x*w : (source.x1+source.x2)*w*.5;
+        const centerY=circle ? source.y*h : (source.y1+source.y2)*h*.5;
+        const radiusX=circle ? source.radius*Math.min(w,h)+offset : (source.x2-source.x1)*w*.5+offset;
+        const radiusY=circle ? radiusX : (source.y2-source.y1)*h*.5+offset;
+        if(radiusX>0 && radiusY>0){
+          ctx2d.save();
+          ctx2d.translate(centerX,centerY);
+          ctx2d.scale(radiusX,radiusY);
+          const gradient=ctx2d.createRadialGradient(0,0,0,0,0,1);
+          const color=ctx2d.fillStyle;
+          const red=parseInt(color.slice(1,3),16);
+          const green=parseInt(color.slice(3,5),16);
+          const blue=parseInt(color.slice(5,7),16);
+          gradient.addColorStop(0,color);
+          gradient.addColorStop(1,'rgba('+red+','+green+','+blue+',0)');
+          ctx2d.fillStyle=gradient;
+          ctx2d.fill();
+          ctx2d.restore();
+        }
+      } else if(filled)ctx2d.fill();else ctx2d.stroke();
     }
     ctx2d.lineWidth=Math.max(1,1.1*dpr);
     const time=audio?.currentTime ?? 0;
+    pendingWatercolorNotes.sort((a,b)=>a.start-b.start);
+    while(pendingWatercolorNotes.length && pendingWatercolorNotes[0].start<=time){
+      const event=pendingWatercolorNotes.shift();
+      event.colorIndex=watercolorColorIndex++;
+      if(event.line)event.reverse=Boolean(watercolorLineIndex++%2);
+      if(event.visible){
+        const count=(watercolorFigureCounts.get(event.shape) ?? 0)+1;
+        watercolorFigureCounts.set(event.shape,count);
+        event.erase=count%4===0;
+      }
+    }
     pulses=pulses.filter(p=>time-p.startedAt<Math.max(p.waveDuration+1,p.duration,p.sound.carry || 0));
     for(const pulse of pulses){
+      if(filled && (shapeGroup==='eraser' || shapeGroup==='eraserLines') && !pulse.colorEvent.erase)continue;
+      if(shapeGroup==='eraserLines' && pulse.shape!=='line')continue;
+      if(shapeGroup==='eraser' && pulse.shape==='line')continue;
+      if(filled && shapeGroup!=='eraser' && shapeGroup!=='eraserLines' && shapeGroup!=='lines' && pulse.colorEvent.erase)continue;
+      if((shapeGroup==='lines' || shapeGroup==='linePaint') && pulse.shape!=='line')continue;
+      if(shapeGroup==='faces' && pulse.type!==4)continue;
+      if(shapeGroup==='boxes' && (pulse.shape!=='box' || pulse.type===4))continue;
+      if(shapeGroup==='other' && pulse.shape!=='circle')continue;
       const elapsed=time-pulse.startedAt;
       if(elapsed<0)continue;
+      // A sounding event keeps its original Watercolor pigment through palette changes.
+      const newPigment=filled && palette && shapeGroup!=='lines' && pulse.colorEvent.watercolorColor===undefined;
+      let pigment=colors[pulse.type];
+      if(filled && palette){
+        if(newPigment){
+          let chosen=palette[(pulse.colorEvent.colorIndex ?? 0) % palette.length];
+          if(pulse.colorEvent.erase){
+            chosen=palette.reduce((brightest,color)=>{
+              const components=value=>value.match(/\d+/g).map(Number);
+              const brightness=value=>{const c=components(value);return .2126*c[0]+.7152*c[1]+.0722*c[2];};
+              return brightness(color)>brightness(brightest) ? color : brightest;
+            });
+          }
+          pulse.colorEvent.watercolorColor=chosen;
+        }
+        pigment=pulse.colorEvent.watercolorColor ?? palette[0];
+      }
+      if(newPigment && paletteWait && pulse.startedAt>=paletteWait.after){
+        paletteWait=null;
+      }
       // The source contour fades faster than its sound; waves are unaffected.
       const visibleDuration=Math.max(pulse.attack+.10,pulse.duration*.4);
+      let figure=pulse;
+      if(filled && pulse.shape==='line'){
+        const progress=Math.min(1,elapsed/Math.min(.45,visibleDuration*.7));
+        const eased=progress*progress*(3-2*progress);
+        const reverse=pulse.colorEvent.reverse;
+        const x1=reverse ? pulse.x2 : pulse.x1, y1=reverse ? pulse.y2 : pulse.y1;
+        const x2=reverse ? pulse.x1 : pulse.x2, y2=reverse ? pulse.y1 : pulse.y2;
+        figure={...pulse,x1,y1,x2:x1+(x2-x1)*eased,y2:y1+(y2-y1)*eased};
+      }
       if(elapsed<visibleDuration){
         const attack=Math.min(1,elapsed/pulse.attack);
         const release=Math.max(0,(visibleDuration-elapsed)/(visibleDuration-pulse.attack));
-        ctx2d.strokeStyle=colors[pulse.type];ctx2d.globalAlpha=.75*Math.min(attack,release);contour(pulse,0);
+        ctx2d.fillStyle=ctx2d.strokeStyle=pigment;ctx2d.globalAlpha=.75*Math.min(attack,release);contour(figure,0);
       }
+      if(shapeGroup==='lines')continue;
       const age=elapsed/pulse.waveDuration;
-      ctx2d.strokeStyle=colors[pulse.type];
+      ctx2d.fillStyle=ctx2d.strokeStyle=pigment;
       if(age<1){
-        const radius=elapsed*waveSpeed*Math.min(w,h);
-        ctx2d.globalAlpha=(1-age)*.38;contour(pulse,radius);
+        const radius=elapsed*waveSpeed*Math.min(w,h)*(filled ? .5 : 1);
+        ctx2d.globalAlpha=(1-age)*.38;contour(figure,radius);
         if(age>.25){ctx2d.globalAlpha=(1-age)*.11;
-          for(const [sx,sy,tx,ty] of [[-1,1,0,0],[-1,1,2*w,0],[1,-1,0,0],[1,-1,0,2*h]]){ctx2d.save();ctx2d.translate(tx,ty);ctx2d.scale(sx,sy);contour(pulse,radius);ctx2d.restore();}
+          for(const [sx,sy,tx,ty] of [[-1,1,0,0],[-1,1,2*w,0],[1,-1,0,0],[1,-1,0,2*h]]){ctx2d.save();ctx2d.translate(tx,ty);ctx2d.scale(sx,sy);contour(figure,radius);ctx2d.restore();}
         }
       }
       // Echo contours correspond to the delayed send, not new musical notes.
@@ -282,11 +392,10 @@ function createSoundscape(canvas, onEnsembleComplete, onPhrase=()=>{}) {
         const echoAge=(elapsed-repeat*echoDelay)/pulse.waveDuration;
         if(echoAge<0 || echoAge>=1)continue;
         ctx2d.globalAlpha=(1-echoAge)*Math.min(1,echo/.6)*.24*Math.pow(.22,repeat-1);
-        contour(pulse,echoAge*pulse.waveDuration*waveSpeed*Math.min(w,h));
+        contour(figure,echoAge*pulse.waveDuration*waveSpeed*Math.min(w,h)*(filled ? .5 : 1));
       }
     }
-    ctx2d.globalAlpha=1;
-    if(playing) frame=requestAnimationFrame(draw);
+    ctx2d.restore();
   }
   function note(source,performance,reflection=null) {
     const {frequency:freq,dark,accent,span,instrument}=performance;
@@ -365,7 +474,9 @@ function createSoundscape(canvas, onEnsembleComplete, onPhrase=()=>{}) {
     }
     oscillator.onended=()=>{oscillator.disconnect();if(vibrato){vibrato.disconnect();vibratoDepth.disconnect();}filter.disconnect();gain.disconnect();pan.disconnect();activeVoices.delete(voice);};
     const visual=reflection || source;
-    if(performance.visual!==false)pulses.push({...visual,startedAt:now,attack,duration,waveDuration:2.6,reflected:!!reflection,heard:new Set(),origin:source,sound:{...performance,family,variant}});
+    const colorEvent={start:now,colorIndex:null,visible:performance.visual!==false,shape:visual.shape,line:visual.shape==='line' && performance.visual!==false};
+    pendingWatercolorNotes.push(colorEvent);
+    if(performance.visual!==false)pulses.push({...visual,colorEvent,startedAt:now,attack,duration,peak,held,waveDuration:2.6,reflected:!!reflection,heard:new Set(),origin:source,sound:{...performance,family,variant}});
     return duration;
   }
   // Distance in units of the short image side, matching the drawn wavefront.
@@ -553,7 +664,7 @@ function createSoundscape(canvas, onEnsembleComplete, onPhrase=()=>{}) {
     if(!sources.length) throw new Error('No sound sources found.');
     if(!audio || audio.state==='closed'){
       audio=new (window.AudioContext||window.webkitAudioContext)();master=audio.createGain();wet=audio.createGain();delay=audio.createDelay(1);const feedback=audio.createGain();
-      delay.delayTime.value=character==='auto' && interpretation ? .24+.20*interpretation.openness : .32;feedback.gain.value=.13;delay.connect(feedback);feedback.connect(delay);delay.connect(wet);wet.connect(master);
+      delay.delayTime.value=character==='auto' && interpretation ? .24+.20*interpretation.openness : .32;feedback.gain.value=delayFeedback;delay.connect(feedback);feedback.connect(delay);delay.connect(wet);wet.connect(master);
       // A short pre-delay followed by a two-channel synthetic hall impulse.
       // Separate decaying noise channels provide diffuse stereo reflections.
       hallSend=audio.createDelay(.2);hallSend.delayTime.value=.042;
@@ -631,7 +742,7 @@ function createSoundscape(canvas, onEnsembleComplete, onPhrase=()=>{}) {
     await context.suspend();
     return token===transportVersion && context===audio;
   }
-  function stop(){restStart=Infinity;inRest=false;onPhrase(null);generation++;transportVersion++;playing=false;activeVoices.clear();visualStates.clear();lastSpatialNote.clear();phrase=null;clearTimeout(timer);cancelAnimationFrame(frame);pulses=[];if(audio){const old=audio;if(master)master.disconnect();audio=null;master=null;pauseGain=null;wet=null;delay=null;hallSend=null;hallWet=null;analyser=null;audioSamples=null;padVoices=[];padGain=null;old.close().catch(()=>{});}draw();}
+  function stop(){watercolorColorIndex=0;watercolorFigureCounts.clear();watercolorLineIndex=0;pendingWatercolorNotes=[];if(paletteWait){paletteWait.after=0;paletteWait.started=null;paletteWait.target=null;}restStart=Infinity;inRest=false;onPhrase(null);generation++;transportVersion++;playing=false;activeVoices.clear();visualStates.clear();lastSpatialNote.clear();phrase=null;clearTimeout(timer);cancelAnimationFrame(frame);pulses=[];if(audio){const old=audio;if(master)master.disconnect();audio=null;master=null;pauseGain=null;wet=null;delay=null;hallSend=null;hallWet=null;analyser=null;audioSamples=null;padVoices=[];padGain=null;old.close().catch(()=>{});}draw();}
   function settings(values){volume=values.volume;echo=values.echo;tempo=values.tempo;character=values.character || 'auto';mode=values.mode || 'auto';const nextInstrument=['classic','psaltery','strings','chamber','bells'].includes(values.instrumentSet) ? values.instrumentSet : 'classic';if(nextInstrument!==instrumentSet)completedPhrases=0;instrumentSet=nextInstrument;if(delay && audio)delay.delayTime.setTargetAtTime(character==='auto' && interpretation ? .24+.20*interpretation.openness : .32,audio.currentTime,.2);if(master)master.gain.setTargetAtTime(volume*.65,audio.currentTime,.08);if(wet)wet.gain.setTargetAtTime(echo*.28,audio.currentTime,.08);if(hallWet)hallWet.gain.setTargetAtTime(echo*hallMix,audio.currentTime,.08);if(!playing || audio?.state==='suspended')draw();}
   function level(){if(!playing || !analyser || !audioSamples || audio.state!=='running')return 0;analyser.getFloatTimeDomainData(audioSamples);let sum=0;for(const sample of audioSamples)sum+=sample*sample;const rms=Math.sqrt(sum/audioSamples.length);let flash=0;for(const pulse of pulses){const age=audio.currentTime-pulse.startedAt;if(age>=0 && age<2.0)flash=Math.max(flash,Math.exp(-age*2.8));}return volume>0 ? Math.min(1,Math.max(flash,Math.max(0,rms-.004)*18)) : 0;}
   function visualLevel(a,b,isPoint,box=null){
@@ -661,8 +772,23 @@ function createSoundscape(canvas, onEnsembleComplete, onPhrase=()=>{}) {
     const smoothed=prior ? prior.value+(Math.min(1,value)-prior.value)*(1-Math.exp(-dt*(value>prior.value ? 4 : 1.4))) : 0;
     visualStates.set(key,{value:smoothed,time:now});return smoothed;
   }
+  function waitForWatercolorPalette(){
+    const now=audio?.currentTime ?? 0;
+    paletteWait={after:now, started:audio?.state==='running' ? now : null, target:null};
+  }
+  function watercolorPaletteProgress(){
+    if(!paletteWait)return null;
+    if(!audio || audio.state!=='running')return {waiting:true};
+    const now=audio.currentTime;
+    if(paletteWait.started===null){paletteWait.started=now;paletteWait.after=now;}
+    const scheduled=pulses.filter(p=>p.startedAt>=paletteWait.after && p.startedAt>now && p.colorEvent.watercolorColor===undefined);
+    const target=scheduled.length ? Math.min(...scheduled.map(p=>p.startedAt)) : nextNoteAt>now ? nextNoteAt : null;
+    if(target!==null)paletteWait.target=target;
+    if(paletteWait.target===null || paletteWait.target<=paletteWait.started)return {waiting:true};
+    return {waiting:false,value:Math.min(.95,Math.max(0,(now-paletteWait.started)/(paletteWait.target-paletteWait.started)))};
+  }
   // Use the drone audio clock for a slow visual
   // movement rather than attempting to follow its inaudibly fast waveform.
   function dronePhase(){return playing && audio && audio.state!=='closed' && volume>0 ? audio.currentTime : 0;}
-  return {update,start,pause,stop,settings,draw,level,visualLevel,dronePhase};
+  return {update,start,pause,stop,settings,draw,level,visualLevel,drawContours,drawGuides,dronePhase,waitForWatercolorPalette,watercolorPaletteProgress};
 }
