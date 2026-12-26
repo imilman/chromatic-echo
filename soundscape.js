@@ -790,5 +790,9 @@ function createSoundscape(canvas, onEnsembleComplete, onPhrase=()=>{}) {
   // Use the drone audio clock for a slow visual
   // movement rather than attempting to follow its inaudibly fast waveform.
   function dronePhase(){return playing && audio && audio.state!=='closed' && volume>0 ? audio.currentTime : 0;}
-  return {update,start,pause,stop,settings,draw,level,visualLevel,drawContours,drawGuides,dronePhase,waitForWatercolorPalette,watercolorPaletteProgress};
+  function instrumentAssignments(){
+    const profile=ensemble || {texture:.4,energy:.4,brightness:.4,tension:.4};
+    return sources.map(source=>({type:source.type,axisKind:source.axisKind,x:source.x,y:source.y,family:chooseSoundFamily(source,profile,instrumentSet)}));
+  }
+  return {update,start,pause,stop,settings,draw,level,visualLevel,drawContours,drawGuides,dronePhase,waitForWatercolorPalette,watercolorPaletteProgress,instrumentAssignments};
 }

@@ -39,6 +39,8 @@ function createVectorShader(canvas) {
   let deepLightSettings=new Map();
   let structurePaletteCache=null,structurePaletteImage=null,structureDiagnostics=null,structureLightSettings=new Map();
   let textureImageId, structureTextureSeed;
+  let paletteTransition=null, displayedStructurePalette=null;
+  const paletteTransitionDuration=1400;
   // Pigment-only palettes inspired by the supplied Kandinsky and Miró references.
   const watercolorPalettes=[
     ['#e8b72e','#db5340','#286ca5','#9960a4','#6d8d7b','#d47c46'],
@@ -52,7 +54,8 @@ function createVectorShader(canvas) {
   function structurePalette(imageId,diagnostics){
     const random=stream('structurePalette:'+variation);
     if(!structurePaletteCache || structurePaletteImage!==imageId || structureDiagnostics!==diagnostics){
-      structurePaletteImage=imageId;structureDiagnostics=diagnostics;structureLightSettings=new Map();
+      if(structurePaletteImage!==imageId || structureDiagnostics!==diagnostics)structureLightSettings=new Map();
+      structurePaletteImage=imageId;structureDiagnostics=diagnostics;
       // Independent color compositions inspired by complementary, split
       // complementary and triadic relationships on the approximate RYB wheel.
       const base=random()*12, side=random()<.5 ? -1 : 1;
@@ -74,7 +77,14 @@ function createVectorShader(canvas) {
       });
       structurePaletteCache={entries};
     }
-    return structurePaletteCache;
+    if(paletteTransition && paletteTransition.imageId!==imageId) paletteTransition=null;
+    if(paletteTransition){
+      const t=Math.min(1,(performance.now()-paletteTransition.start)/paletteTransitionDuration);
+      const ease=t*t*(3-2*t);
+      displayedStructurePalette={entries:structurePaletteCache.entries.map((entry,i)=>({rgb:entry.rgb.map((channel,j)=>paletteTransition.from.entries[i].rgb[j]*(1-ease)+channel*ease)}))};
+      if(t>=1)paletteTransition=null;
+    } else displayedStructurePalette=structurePaletteCache;
+    return displayedStructurePalette;
   }
   function deepSettings(key,isStructure=false) {
     const cache=isStructure ? structureLightSettings : deepLightSettings;
@@ -189,6 +199,8 @@ function createVectorShader(canvas) {
     uniform vec2 resolution;
     uniform float textureTime;
     uniform float textureStrength;
+    uniform vec2 fluidSize;
+    uniform float exportQuality;
     float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
     float noise(vec2 p){
       vec2 i=floor(p),f=fract(p);
@@ -196,9 +208,25 @@ function createVectorShader(canvas) {
       return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),
                  mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);
     }
+    float cubicWeight(float x){
+      x=abs(x);
+      if(x<1.0) return (4.0-6.0*x*x+3.0*x*x*x)/6.0;
+      if(x<2.0) return pow(2.0-x,3.0)/6.0;
+      return 0.0;
+    }
+    vec3 smoothPigment(vec2 uv){
+      vec2 pos=uv*fluidSize-.5, base=floor(pos), f=fract(pos);
+      vec3 color=vec3(0.0);
+      for(int y=-1;y<=2;y++) for(int x=-1;x<=2;x++){
+        vec2 offset=vec2(float(x),float(y));
+        color+=texture2D(image,(base+offset+.5)/fluidSize).rgb
+          *cubicWeight(offset.x-f.x)*cubicWeight(offset.y-f.y);
+      }
+      return color;
+    }
     void main(){
       vec2 uv=vec2(gl_FragCoord.x,resolution.y-gl_FragCoord.y)/resolution;
-      vec3 c=texture2D(image,uv).rgb;
+      vec3 c=exportQuality>.5 ? smoothPigment(uv) : texture2D(image,uv).rgb;
       vec2 p=uv*resolution/min(resolution.x,resolution.y);
       // Crossfade between independent noise seeds without a visible reset.
       float seedTime=textureTime*.4;
@@ -227,12 +255,31 @@ function createVectorShader(canvas) {
       vec3 guide=texture2D(guides,uv).rgb;
       c*=mix(guide,vec3(1.0),smoothstep(.03,.45,pigment));
       vec3 srgb=mix(12.92*c,1.055*pow(max(c,0.0),vec3(1.0/2.4))-.055,step(vec3(.0031308),c));
+      if(exportQuality>.5) srgb=clamp(srgb+(hash(gl_FragCoord.xy)-.5)/255.0,0.0,1.0);
       gl_FragColor=vec4(srgb,1.0);
     }`);
+  const grainProgram=makeProgram(`
+    precision highp float;
+    uniform sampler2D baseImage;
+    uniform vec2 outputResolution;
+    uniform float textureSeed;
+    float hash2(vec2 cell){return fract(sin(dot(cell,vec2(127.1,311.7))+textureSeed*17.0)*43758.5453);}
+    void main(){
+      vec4 base=texture2D(baseImage,gl_FragCoord.xy/outputResolution);
+      vec3 color=base.rgb;
+      vec2 pixel=floor(gl_FragCoord.xy);
+      float grainL=hash2(pixel+vec2(17.0,29.0))-.5;
+      vec3 chroma=vec3(hash2(pixel+vec2(83.0,11.0)),hash2(pixel+vec2(37.0,71.0)),hash2(pixel+vec2(59.0,113.0)))-.5;
+      float strength=.65+.35*(1.0-abs(2.0*dot(color,vec3(.2126,.7152,.0722))-1.0));
+      color=clamp(color+base.a*1.2*(strength*(vec3(grainL*.024)+chroma*.018)+vec3((hash2(pixel)-.5)*.012)),0.0,1.0);
+      gl_FragColor=vec4(color,1.0);
+    }`);
+  const grainFramebuffer=gl.createFramebuffer(),grainTexture=gl.createTexture();
+  let grainWidth=0,grainHeight=0;
   const fluid=createWatercolorFluid(), fluidTexture=gl.createTexture();
   let fluidTextureTime=0, fluidTextureTick=null;
   if(vertex) gl.deleteShader(vertex);
-  if(!fluidDisplay || !equationSpace || !deepProgram || !combinedProgram || !lightProgram || !toneProgram || !sampleProgram || !spaceProgram) return null;
+  if(!grainProgram || !fluidDisplay || !equationSpace || !deepProgram || !combinedProgram || !lightProgram || !toneProgram || !sampleProgram || !spaceProgram) return null;
   const buffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
   const locations=(program,names)=>Object.fromEntries(names.map(name=>[name,gl.getUniformLocation(program,name)]));
   const soundShapesTexture=gl.createTexture();
@@ -262,7 +309,7 @@ function createVectorShader(canvas) {
   const sample=locations(sampleProgram,['lightBuffer','background','ambient0','ambient1','ambient2','ambient3','temperatureShares','flowMode']);
   const spaceDefault=locations(spaceProgram,['pencilAngle','pencilSpacing','pencilLength','pencilCurve','pencilEdgeNoise','pencilEdgeSoftness','pencilDensity','pencilMode','pencilPixelRatio','shapeCircles[0]','shapeBoxes[0]','circleCount','boxCount','maskPower','resolution','palette0','palette1','palette2','palette3','anchors[0]','anchorCount','boundaries[0]','boundaryCount','exposure','vibrance','gaze0','gaze1','gaze2','gazeCount','edgeCharacter','combinedMode']);
   const equationSpaceUniforms=locations(equationSpace,[...Object.keys(spaceDefault),'sources','sourceCount','sourceTextureWidth','palettePhase','falloffDist','bidpScale','falloffCurve','pixelRatio','intensity']);
-  const deepUniforms=locations(deepProgram,[...Object.keys(spaceDefault),'palette4','palette5','artStyle','colorSeparation','colorDensity','sources','sourceCount','lightSourceCount','sourceTextureWidth','falloffDist','bidpScale','falloffCurve','pixelRatio','intensity','shadowLevel','classicMix','attentionGain','textureSeed','detailLevel','structureMap','compositionField','compositionDepth','structureTone','surfaceField','surfaceDepth','tonalField','tonalDepth','edgeField','boundaryDepth','chromaField','chromaDepth','quietField','quietDepth','structureEnabled','soundLevel','soundActive','droneTime','boundaryTexture','boundaryTextureWidth','relations[0]','relationParams[0]','relationColorsA[0]','relationColorsB[0]','relationCount']);
+  const deepUniforms=locations(deepProgram,[...Object.keys(spaceDefault),'palette4','palette5','artStyle','grainPost','colorSeparation','colorDensity','sources','sourceCount','lightSourceCount','sourceTextureWidth','falloffDist','bidpScale','falloffCurve','pixelRatio','intensity','shadowLevel','classicMix','attentionGain','textureSeed','detailLevel','structureMap','compositionField','compositionDepth','structureTone','surfaceField','surfaceDepth','tonalField','tonalDepth','edgeField','boundaryDepth','chromaField','chromaDepth','quietField','quietDepth','structureEnabled','soundLevel','soundActive','droneTime','boundaryTexture','boundaryTextureWidth','relations[0]','relationParams[0]','relationColorsA[0]','relationColorsB[0]','relationCount']);
   const floatTexture=gl.getExtension('OES_texture_float'), floatBuffer=gl.getExtension('WEBGL_color_buffer_float'), floatBlend=gl.getExtension('EXT_float_blend');
   const type=floatTexture && floatBuffer && floatBlend ? gl.FLOAT : gl.UNSIGNED_BYTE;
   const equationTexture=gl.createTexture(),boundaryTexture=gl.createTexture();
@@ -319,7 +366,7 @@ function createVectorShader(canvas) {
     gl.bindFramebuffer(gl.FRAMEBUFFER,framebuffer);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,texture,0);
     return gl.checkFramebufferStatus(gl.FRAMEBUFFER)===gl.FRAMEBUFFER_COMPLETE;
   }
-  return { randomize(version) { variation++; if(version==='equation') {equationPalette=null;} else if(version==='structure') {structurePaletteCache=null;} else if(version==='combined') {randomPalette=null;} else {if(rankedPalettes.length>1) paletteIndex=(paletteIndex+1)%Math.min(8,rankedPalettes.length);metadata=new WeakMap();} }, draw(result,width,height,enabled,colors,rect,settings) {
+  return { paletteProgress() { return paletteTransition ? Math.min(1,(performance.now()-paletteTransition.start)/paletteTransitionDuration) : null; }, randomize(version,animate=false) { if(version==='structure' && animate && displayedStructurePalette)paletteTransition={from:displayedStructurePalette,imageId:structurePaletteImage,start:performance.now()}; else paletteTransition=null; variation++; if(version==='equation') {equationPalette=null;} else if(version==='structure') {structurePaletteCache=null;} else if(version==='combined') {randomPalette=null;} else {if(rankedPalettes.length>1) paletteIndex=(paletteIndex+1)%Math.min(8,rankedPalettes.length);metadata=new WeakMap();} }, draw(result,width,height,enabled,colors,rect,settings) {
     if(seed!==null && runImage!==settings.imageId){
       runImage=settings.imageId;
       variation=0;
@@ -327,24 +374,25 @@ function createVectorShader(canvas) {
       metadata=new WeakMap();
       paletteIndex=0;
     }
-    // Analysis dimensions are downsampled; render from the original image size.
-    const fullWidth=(settings.sourceWidth || width || 1)*2, fullHeight=(settings.sourceHeight || height || 1)*2;
-    // Watercolor preview keeps screen detail without rendering at export size.
-    const previewLimit=settings.artStyle===1
-      ? Math.max(900,Math.ceil(Math.max(rect.width,rect.height)*Math.min(devicePixelRatio||1,2)))
-      : 900;
-    const animationFit=(settings.soundVisualActive || settings.artStyle===1) && !settings.exportFullResolution
-      ? Math.min(1,previewLimit/Math.max(fullWidth,fullHeight)) : 1;
-    const targetWidth=Math.max(1,Math.round(fullWidth*animationFit)), targetHeight=Math.max(1,Math.round(fullHeight*animationFit));
+    // Lumination and Watercolor previews, and all exports, render at twice the displayed CSS size.
+    const aspect=(settings.sourceWidth && settings.sourceHeight) ? settings.sourceWidth/settings.sourceHeight : (width && height ? width/height : 1);
+    const displayWidth=Math.max(1,rect.width || 1), displayHeight=Math.max(1,rect.height || 1);
+    const fittedWidth=Math.min(displayWidth,displayHeight*aspect);
+    const fittedHeight=fittedWidth/aspect;
+    const renderScale=(settings.exportFullResolution || settings.artStyle===1 || (settings.version==='structure' && settings.artStyle===0)) ? 2 : 1;
+    const targetWidth=Math.max(1,Math.round(fittedWidth*renderScale)), targetHeight=Math.max(1,Math.round(fittedHeight*renderScale));
     const viewportLimit=gl.getParameter(gl.MAX_VIEWPORT_DIMS);
     const textureLimit=gl.getParameter(gl.MAX_TEXTURE_SIZE), renderLimit=gl.getParameter(gl.MAX_RENDERBUFFER_SIZE);
     const fit=Math.min(1,textureLimit/targetWidth,textureLimit/targetHeight,renderLimit/targetWidth,renderLimit/targetHeight,viewportLimit[0]/targetWidth,viewportLimit[1]/targetHeight);
-    if(settings.exportFullResolution && fit<1) throw new Error('This image is too large to export at double resolution on this device.');
-    const cw=Math.max(1,Math.floor(targetWidth*fit)),ch=Math.max(1,Math.floor(targetHeight*fit));
+    if(settings.exportFullResolution && fit<1) throw new Error('The displayed image is too large to export on this device.');
+    const outputWidth=Math.max(1,Math.floor(targetWidth*fit)),outputHeight=Math.max(1,Math.floor(targetHeight*fit));
+    const grainPost=settings.version==='structure' && settings.artStyle===0;
+    const cw=grainPost ? Math.max(1,Math.round(outputWidth/2)) : outputWidth;
+    const ch=grainPost ? Math.max(1,Math.round(outputHeight/2)) : outputHeight;
     // Existing pixel-sized controls are specified in displayed CSS pixels.
     const scale=cw/Math.max(1,rect.width);
     if(fit<1) console.warn(`Color Space resolution limited by WebGL: ${cw}×${ch} (requested ${targetWidth}×${targetHeight})`);
-    if(canvas.width!==cw || canvas.height!==ch){canvas.width=cw;canvas.height=ch;}
+    if(canvas.width!==outputWidth || canvas.height!==outputHeight){canvas.width=outputWidth;canvas.height=outputHeight;}
     // Modulate light reach and intensity gently from the actual sound output.
     const soundLevel=settings.soundVisualLevel || 0;
     
@@ -469,7 +517,15 @@ function createVectorShader(canvas) {
         if(sources.length>maxSources) {console.error('Equation: too many light sources');return;}
         const sourceBytes=new Uint8Array(Math.max(1,sources.length)*texelsPerSource*4);
         sources.forEach((source,i)=>source.forEach((v,j)=>sourceBytes[i*texelsPerSource*4+j]=Math.round(Math.max(0,Math.min(1,v))*255)));
-        gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,cw,ch);gl.disable(gl.BLEND);
+        if(grainPost){
+          gl.bindTexture(gl.TEXTURE_2D,grainTexture);
+          gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+          if(grainWidth!==cw || grainHeight!==ch){gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,cw,ch,0,gl.RGBA,gl.UNSIGNED_BYTE,null);grainWidth=cw;grainHeight=ch;}
+          gl.bindFramebuffer(gl.FRAMEBUFFER,grainFramebuffer);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,grainTexture,0);
+          if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE){console.error('Lumination: framebuffer unavailable');return;}
+        }else gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+        gl.viewport(0,0,cw,ch);gl.disable(gl.BLEND);
         gl.useProgram(equation ? equationSpace : deepProgram);bindPosition(equation ? equationSpace : deepProgram);
         gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,equationTexture);
         gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
@@ -506,8 +562,7 @@ function createVectorShader(canvas) {
             soundShapesContext.fillStyle='#fff';
             soundShapesContext.fillRect(0,0,cw,ch);
             settings.drawSoundContours(soundShapesContext,cw,ch,Math.min(devicePixelRatio||1,2),true,'other',watercolorColors);
-            const lineWidth=Math.max(2,Math.round(384*cw/Math.max(cw,ch)));
-            const lineHeight=Math.max(2,Math.round(384*ch/Math.max(cw,ch)));
+            const {width:lineWidth,height:lineHeight}=watercolorGridSize(cw/renderScale,ch/renderScale);
             if(lineMotionCanvas.width!==lineWidth || lineMotionCanvas.height!==lineHeight){
               lineMotionCanvas.width=lineWidth;lineMotionCanvas.height=lineHeight;
             }
@@ -578,7 +633,7 @@ function createVectorShader(canvas) {
           const field=settings.tonalField;
           gl.activeTexture(gl.TEXTURE6);
           gl.bindTexture(gl.TEXTURE_2D,tonalTexture);
-          gl.uniform1i(space.artStyle,settings.artStyle || 0);
+          gl.uniform1i(space.artStyle,settings.artStyle || 0);gl.uniform1f(space.grainPost,grainPost ? 1 : 0);
           if(uploadedField!==field){
             gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
             gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
@@ -706,6 +761,15 @@ function createVectorShader(canvas) {
         const count=['vertical','horizontal','diagonal','points',...(settings.version==='structure' ? [] : ['faces','objects'])].reduce((sum,name)=>sum+(enabled[name]?(result?.[name] || []).length:0),0);
         gl.uniform1f(space.intensity,1/Math.sqrt(Math.max(1,count/4)));
         gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+        if(grainPost){
+          gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,outputWidth,outputHeight);
+          gl.useProgram(grainProgram);bindPosition(grainProgram);
+          gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,grainTexture);
+          gl.uniform1i(gl.getUniformLocation(grainProgram,'baseImage'),0);
+          gl.uniform2f(gl.getUniformLocation(grainProgram,'outputResolution'),outputWidth,outputHeight);
+          gl.uniform1f(gl.getUniformLocation(grainProgram,'textureSeed'),structureTextureSeed);
+          gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+        }
         if(settings.artStyle===1){
           const now=performance.now();
           if(settings.fluidPlaying && !settings.exportFullResolution){
@@ -715,7 +779,9 @@ function createVectorShader(canvas) {
             fluidTextureTick=null;
             if(!settings.fluidPaused && !settings.fluidPlaying)fluidTextureTime=0;
           }
-          const fluidFrame=fluid.update(canvas,performance.now(),settings.fluidPlaying && !settings.exportFullResolution,settings.imageId,!settings.fluidPlaying && !settings.fluidPaused,settings.surfaceField,width,height,lineMotionCanvas,eraserCanvas,lineEraserCanvas,settings.watercolorSettings?.flow ?? 1,settings.watercolorSettings?.fade ?? 1);
+          const fluidFrame=settings.exportFullResolution && (settings.fluidPlaying || settings.fluidPaused)
+            ? fluid.currentFrame()
+            : fluid.update(canvas,performance.now(),settings.fluidPlaying && !settings.exportFullResolution,settings.imageId,!settings.fluidPlaying && !settings.fluidPaused,settings.surfaceField,width,height,lineMotionCanvas,eraserCanvas,lineEraserCanvas,settings.watercolorSettings?.flow ?? 1,settings.watercolorSettings?.fade ?? 1,cw/renderScale,ch/renderScale);
           if(settings.fluidPlaying || settings.fluidPaused){
             gl.activeTexture(gl.TEXTURE0);
             gl.bindTexture(gl.TEXTURE_2D,fluidTexture);
@@ -730,6 +796,8 @@ function createVectorShader(canvas) {
             gl.bindTexture(gl.TEXTURE_2D,guideTexture);
             gl.uniform1i(gl.getUniformLocation(fluidDisplay,'guides'),1);
             gl.uniform2f(gl.getUniformLocation(fluidDisplay,'resolution'),cw,ch);
+            gl.uniform2f(gl.getUniformLocation(fluidDisplay,'fluidSize'),fluidFrame.width,fluidFrame.height);
+            gl.uniform1f(gl.getUniformLocation(fluidDisplay,'exportQuality'),settings.exportFullResolution ? 1 : 0);
             gl.uniform1f(gl.getUniformLocation(fluidDisplay,'textureTime'),fluidTextureTime);
             gl.uniform1f(gl.getUniformLocation(fluidDisplay,'textureStrength'),settings.watercolorSettings?.grain ?? 1);
             gl.drawArrays(gl.TRIANGLE_STRIP,0,4);

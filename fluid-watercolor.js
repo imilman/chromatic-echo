@@ -1,3 +1,7 @@
+function watercolorGridSize(width,height){
+  return {width:Math.max(2,Math.round(width/2)),height:Math.max(2,Math.round(height/2))};
+}
+
 // Low-resolution fluid state driven by the already masked Watercolor frame.
 function createWatercolorFluid() {
   const canvas=document.createElement('canvas'), ctx=canvas.getContext('2d',{willReadFrequently:true});
@@ -11,8 +15,7 @@ function createWatercolorFluid() {
   let w=0,h=0, vx,vy,dye, last=null, imageId=null, frame=0;
   let surfaceMap=null, axisX=null, axisY=null, axisStrength=null;
   function reset(width,height,id){
-    w=Math.max(2,Math.round(384*width/Math.max(width,height)));
-    h=Math.max(2,Math.round(384*height/Math.max(width,height)));
+    ({width:w,height:h}=watercolorGridSize(width,height));
     canvas.width=w;canvas.height=h;
     motionCanvas.width=w;motionCanvas.height=h;motionTime=0;
     eraserCanvas.width=w;eraserCanvas.height=h;
@@ -20,8 +23,9 @@ function createWatercolorFluid() {
     vx=new Float32Array(w*h);vy=new Float32Array(w*h);dye=new Float32Array(w*h*3);
     last=null;frame=0;imageId=id;surfaceMap=null;
   }
-  function update(source,time,advance,id,clear,surface,fieldWidth,fieldHeight,lineSource,eraserSource,lineEraserSource,flow=1,fadeRate=1){
-    if(clear || !w || imageId!==id || Math.abs(w/h-source.width/source.height)>.03)reset(source.width,source.height,id);
+  function update(source,time,advance,id,clear,surface,fieldWidth,fieldHeight,lineSource,eraserSource,lineEraserSource,flow=1,fadeRate=1,gridWidth=source.width,gridHeight=source.height){
+    const size=watercolorGridSize(gridWidth,gridHeight);
+    if(clear || !w || imageId!==id || w!==size.width || h!==size.height)reset(gridWidth,gridHeight,id);
     if(surfaceMap!==surface && surface && fieldWidth>0 && fieldHeight>0 && surface.length===fieldWidth*fieldHeight*4){
       surfaceMap=surface;
       axisX=new Float32Array(w*h);axisY=new Float32Array(w*h);axisStrength=new Float32Array(w*h);
@@ -172,5 +176,5 @@ function createWatercolorFluid() {
     ctx.putImageData(pixels,0,0);
     return canvas;
   }
-  return {update};
+  return {update,currentFrame:()=>canvas};
 }

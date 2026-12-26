@@ -70,7 +70,7 @@
         <div class="tabs tabs-box" role="tablist" aria-label="Image view">
         <label class="tab mode-tab" title="Original"><input class="sr-only" type="radio" name="image-mode" role="tab" aria-label="Original" value="source" checked><span class="mode-tab-text">Original</span><i data-lucide="image" aria-hidden="true"></i></label>
         <label class="tab mode-tab" title="Color Space"><input class="sr-only" type="radio" name="image-mode" role="tab" aria-label="Color Space" value="color-space"><span class="mode-tab-text">Color Space</span><i data-lucide="spray-can" aria-hidden="true"></i></label>
-        <label class="tab mode-tab" title="Sound Scape"><input class="sr-only" type="radio" name="image-mode" role="tab" aria-label="Sound Scape" value="soundscape"><span class="mode-tab-text">Sound Scape</span><i data-lucide="music-2" aria-hidden="true"></i></label>
+        <label class="tab mode-tab" title="Sound Scape"><input class="sr-only" type="radio" name="image-mode" role="tab" aria-label="Sound Scape" value="soundscape"><span class="mode-tab-text">Sound Scape</span><i data-lucide="audio-lines" aria-hidden="true"></i></label>
         </div>
         <button id="sound-play" class="btn btn-lg btn-circle sound-play" type="button" aria-label="Play sound" title="Play sound" aria-pressed="false"><span class="sound-play-icon"><i data-lucide="play"></i></span><span class="sound-pause-icon" hidden><i data-lucide="pause"></i></span></button>
       </div>
@@ -221,6 +221,10 @@
         </div>
       </section>
 
+      <section id="panel-ensemble" class="floating-panel" aria-label="Ensemble" hidden>
+        <div class="panel-header" tabindex="0" aria-label="Move the Ensemble panel with the arrow keys."><span>Ensemble</span><button class="btn btn-ghost btn-sm btn-square panel-close" type="button" aria-label="Hide the Ensemble panel" data-hide-panel="ensemble"><i data-lucide="chevron-down"></i></button></div>
+        <div class="panel-content dna-content ensemble-content" id="ensemble-content" aria-live="polite">Analyzing image…</div>
+      </section>
       <section id="panel-soundscape" class="floating-panel" aria-label="Sound Scape settings" hidden>
         <div class="panel-header" tabindex="0" aria-label="Move the Sound Scape panel with the arrow keys."><span>Sound Scape</span><button class="btn btn-ghost btn-sm btn-square panel-close" type="button" aria-label="Hide the Sound Scape panel" data-hide-panel="soundscape"><i data-lucide="chevron-down"></i></button></div>
           <div class="tabs tabs-border tabs-sm music-tabs" role="radiogroup" aria-label="Music mode">
@@ -234,7 +238,7 @@
           <label for="sound-tempo">Tempo <output id="sound-tempo-value">70</output></label><input id="sound-tempo" class="range range-xs" type="range" min="40" max="100" value="70">
           <label for="sound-echo">Echo <output id="sound-echo-value">25%</output></label><input id="sound-echo" class="range range-xs" type="range" min="0" max="60" value="25">
           <p id="sound-attention-status" role="status" aria-live="polite"></p>
-          <button id="sound-change-ensemble" class="btn btn-sm btn-neutral action-button" type="button">Change Ensemble</button>
+          <button id="sound-change-ensemble" class="btn btn-sm btn-neutral action-button" type="button"><span>Change Ensemble</span><span class="palette-progress" aria-hidden="true" hidden></span></button>
         </div>
       </section>
       <button id="about-button" class="btn btn-lg btn-circle fab-button about-button" type="button" hidden aria-label="About Chromatic Echo" aria-expanded="false" aria-controls="about-dialog" title="About Chromatic Echo"><i data-lucide="info"></i></button>
@@ -246,7 +250,8 @@
           <button type="button" class="fab-action" data-toggle-panel="artwork-dna" aria-controls="panel-artwork-dna" aria-pressed="false"><span>Profile</span><span class="btn btn-circle btn-lg"><i data-lucide="file-text-sparkles"></i></span></button>
           <button type="button" class="fab-action" data-toggle-panel="tonal-structure" aria-controls="panel-tonal-structure" aria-pressed="false"><span>Tonal structure</span><span class="btn btn-circle btn-lg"><i data-lucide="chart-bell-curve"></i></span></button>
           <button type="button" class="fab-action" data-toggle-panel="color-space" aria-controls="panel-color-space" aria-pressed="false"><span>Color Space</span><span class="btn btn-circle btn-lg"><i data-lucide="spray-can"></i></span></button>
-          <button type="button" class="fab-action" data-toggle-panel="soundscape" aria-controls="panel-soundscape" aria-pressed="false"><span>Sound Scape</span><span class="btn btn-circle btn-lg"><i data-lucide="music-2"></i></span></button>
+          <button type="button" class="fab-action" data-toggle-panel="ensemble" aria-controls="panel-ensemble" aria-pressed="false"><span>Ensemble</span><span class="btn btn-circle btn-lg"><i data-lucide="piano"></i></span></button>
+          <button type="button" class="fab-action" data-toggle-panel="soundscape" aria-controls="panel-soundscape" aria-pressed="false"><span>Sound Scape</span><span class="btn btn-circle btn-lg"><i data-lucide="audio-lines"></i></span></button>
         </div>
         <button id="fab-button" class="btn btn-lg btn-circle fab-button" type="button" aria-label="Analysis panels" aria-expanded="false" aria-controls="fab-actions"><i data-lucide="sparkle"></i></button>
       </div>

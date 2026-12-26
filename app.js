@@ -64,17 +64,26 @@ const mixSettings=dnaControls.settings;
 let autoShaderSettings={falloffDist:100,bidpScale:.33,falloffCurve:.75};
 const paletteButton=document.querySelector('#shader-randomize');
 const paletteProgress=paletteButton.querySelector('.palette-progress');
+let paletteWasActive=false, paletteFinishTimer=0;
+function finishProgress(button, bar){
+  bar.hidden=false; button.dataset.waiting='false';
+  requestAnimationFrame(()=>{ bar.style.setProperty('--palette-progress',1); });
+  return setTimeout(()=>{bar.hidden=true; bar.style.setProperty('--palette-progress',0);},400);
+}
 function updatePaletteProgress(){
-  const progress=shaderStyle.value==='1' ? soundscape.watercolorPaletteProgress() : null;
-  paletteProgress.hidden=!progress;
+  const transition=shaderStyle.value==='0' ? vectorShader?.paletteProgress() : null;
+  const progress=shaderStyle.value==='1' ? soundscape.watercolorPaletteProgress() : transition===null ? null : {waiting:false,value:transition};
+  if(!progress && paletteWasActive){ paletteWasActive=false; clearTimeout(paletteFinishTimer); paletteFinishTimer=finishProgress(paletteButton,paletteProgress); }
+  if(!progress){ paletteButton.title=''; paletteButton.setAttribute('aria-label','Change palette'); return; }
+  paletteWasActive=true; clearTimeout(paletteFinishTimer); paletteProgress.hidden=false;
   paletteButton.dataset.waiting=String(Boolean(progress?.waiting));
   paletteProgress.style.setProperty('--palette-progress',progress?.value ?? 0);
-  paletteButton.title=progress ? (progress.waiting ? 'Waiting for the next sounding figure' : 'Applying to the next sounding figure') : '';
-  paletteButton.setAttribute('aria-label',progress ? 'Change palette; waiting for the next sounding figure' : 'Change palette');
+  paletteButton.title=shaderStyle.value==='1' ? (progress.waiting ? 'Waiting for the next sounding figure' : 'Applying to the next sounding figure') : 'Changing palette';
+  paletteButton.setAttribute('aria-label',shaderStyle.value==='1' ? 'Change palette; waiting for the next sounding figure' : 'Change palette; transition in progress');
 }
 paletteButton.addEventListener('click',()=>{
   if(!vectorShader)return;
-  vectorShader.randomize(shaderVersion);
+  vectorShader.randomize(shaderVersion,shaderStyle.value==='0');
   if(shaderStyle.value==='1')soundscape.waitForWatercolorPalette();
   updatePaletteProgress();
   scheduleVectorShader();
@@ -112,15 +121,26 @@ function renderVectorShader(exportFullResolution=false) {
   const enabled=Object.fromEntries(names.map(name=>[name,markupVisible ? layerInputs[name].checked : Boolean(savedLayerState?.[name])]));
   vectorShader.draw(lastResult?.result,lastResult?.width,lastResult?.height,enabled,colors,preview.getBoundingClientRect(),{version:shaderVersion,artStyle:Number(shaderStyle.value),drawSoundContours:soundscape.drawContours,drawSoundGuides:soundscape.drawGuides,watercolorSettings:watercolorSettings(),fluidPlaying:soundPlaying,fluidPaused:soundVisualPaused,tonalMap,exportFullResolution,...autoShaderSettings,...mixSettings,composition:tonalMap?.composition,surfaceField:tonalMap?.raw.surfaceField,quietField:tonalMap?.raw.quietField,chromaField:tonalMap?.raw.chromaField,boundaryField:tonalMap?.raw.boundaryField,tonalField:tonalMap?.raw.field,maskPower:2-.85*soundVisualLevel,attentionGain:.10+.38*soundVisualLevel, soundVisualLevel,soundVisualActive:(soundPlaying || soundVisualPaused),soundDroneTime:soundscape.dronePhase(),soundVisualForSource:(soundPlaying || soundVisualPaused) ? soundscape.visualLevel : null,diagnostics:diagnosticsResult,imageId:requestId,sourceWidth:mapImage?.naturalWidth,sourceHeight:mapImage?.naturalHeight,gazePeaks:(markupVisible ? mapLayers[1].toggle.checked : savedLayerState?.gaze) && mapLayers[1].ready ? mapLayers[1].peaks : []});
   updatePaletteProgress();
+  if(shaderStyle.value==='0' && vectorShader.paletteProgress()!==null)scheduleVectorShader();
   return true;
+}
+function showSaveFlash(){
+  imageFrame.querySelector('.save-flash')?.remove();
+  const flash=document.createElement('div');
+  flash.className='save-flash';flash.setAttribute('aria-hidden','true');
+  imageFrame.append(flash);
+  const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const animation=flash.animate(reduced ? [{opacity:1},{opacity:1}] : [{opacity:1},{opacity:1,offset:.22},{opacity:0}],{duration:reduced ? 220 : 550,fill:'forwards'});
+  animation.finished.then(()=>flash.remove()).catch(()=>flash.remove());
 }
 function saveColorSpaceImage(){
   const status=document.querySelector('#shader-save-status');
   status.hidden=true;
   try {
-    if(!lastResult || !mapImage || !renderVectorShader(true))throw new Error('The image is not ready to save.');
+    if(!lastResult || !mapImage || colorSpaceView.hidden || !renderVectorShader(true))throw new Error('The image is not ready to save.');
     const data=colorSpaceView.toDataURL('image/png');
-    if(data==='data:,')throw new Error('The image could not be exported at double resolution.');
+    if(data==='data:,')throw new Error('The image could not be exported at double the displayed size.');
+    showSaveFlash();
     const link=document.createElement('a');
     link.href=data;
     link.download='chromatic-echo-color-space.png';
@@ -279,6 +299,7 @@ for(const choice of toneScaleChoices) choice.addEventListener('change',()=>{tone
 imageMode.addEventListener('change',event=>{
   shaderMenu.hidden=true;
   colorSpaceView.hidden=event.target.value!=='color-space';
+  if(colorSpaceView.hidden)clearWatercolorTransition();
   document.querySelector('#soundscape-view').hidden=event.target.value!=='soundscape';
   if(!colorSpaceView.hidden && !renderVectorShader()) {
     message.textContent='Color Space is not available. This browser did not start WebGL.';
@@ -326,10 +347,36 @@ function updateSoundscape(){
   ].join(' · ') : selectedMusicMode()==='standard'?'Original ensemble rhythm and improvisation.':'No profile yet · Melody';
 
   soundscape.update(lastResult?.result,lastResult?.width,lastResult?.height,Object.fromEntries([...names,'gaze'].map(name=>[name,true])),diagnosticsResult,mapLayers[1].ready ? mapLayers[1].peaks : [],requestId,music);
+  renderEnsemble();
 }
 const ensembleChoices=Object.keys(soundScores);
 let selectedEnsemble=null, remainingEnsembles=[];
-function soundSettings(){soundscape.settings({volume:Number(document.querySelector('#sound-volume').value)/100,echo:Number(document.querySelector('#sound-echo').value)/100,tempo:Number(document.querySelector('#sound-tempo').value),instrumentSet:selectedEnsemble});}
+const ensembleNames={classic:'Classic',psaltery:'Psaltery',strings:'Strings',chamber:'Chamber',bells:'Bells'};
+const instrumentNames={keys:'Harp',softwind:'Recorder',pluckedKeys:'Harpsichord',psalteryBow:'Bowed psaltery',psalteryPluck:'Plucked psaltery',ocarina:'Ocarina',organ:'Organ',folkHarp:'Folk harp',strumstick:'Strumstick',tenorRecorder:'Tenor recorder',chime:'Chime',flemish:'Flemish harpsichord',bell:'Bell',wood:'Wood',reed:'Reed',drone:'Drone',wind:'Wind',pluck:'Plucked strings'};
+const soundElementNames=['Vertical lines','Horizontal lines','Diagonal lines','Focal points','Faces','Objects'];
+function renderEnsemble(){
+  const container=document.querySelector('#ensemble-content');
+  container.replaceChildren();
+  if(!lastResult){container.textContent='Analyzing image…';return;}
+  const heading=document.createElement('h3');heading.textContent=ensembleNames[selectedEnsemble] || 'Classic';container.append(heading);
+  const note=document.createElement('p');note.textContent='Main instruments by sound source. Accompaniment and reflections can use other sounds.';container.append(note);
+  const assignments=soundscape.instrumentAssignments();
+  if(!assignments.length){const empty=document.createElement('p');empty.textContent='No sound sources found.';container.append(empty);return;}
+  const list=document.createElement('ul');list.className='ensemble-list';
+  const groups=new Map();
+  for(const source of assignments){
+    if(!groups.has(source.family))groups.set(source.family,new Set());
+    groups.get(source.family).add(soundElementNames[source.type]);
+  }
+  for(const [family,elements] of groups){
+    const row=document.createElement('li'),instrument=document.createElement('strong'),detail=document.createElement('span');
+    instrument.textContent=instrumentNames[family] || family;
+    detail.textContent=[...elements].join(', ');
+    row.append(instrument,detail);list.append(row);
+  }
+  container.append(list);
+}
+function soundSettings(){soundscape.settings({volume:Number(document.querySelector('#sound-volume').value)/100,echo:Number(document.querySelector('#sound-echo').value)/100,tempo:Number(document.querySelector('#sound-tempo').value),instrumentSet:selectedEnsemble});renderEnsemble();}
 function advanceEnsemble(){
   if(!remainingEnsembles.length)remainingEnsembles=[...ensembleChoices];
   const eligible=remainingEnsembles.filter(name=>name!==selectedEnsemble);
@@ -337,7 +384,9 @@ function advanceEnsemble(){
   remainingEnsembles=remainingEnsembles.filter(name=>name!==selectedEnsemble);
   soundSettings();
 }
-document.querySelector('#sound-change-ensemble').addEventListener('click',advanceEnsemble);
+const ensembleButton=document.querySelector('#sound-change-ensemble'), ensembleProgress=ensembleButton.querySelector('.palette-progress');
+let ensembleProgressTimer=0;
+ensembleButton.addEventListener('click',()=>{ advanceEnsemble(); clearTimeout(ensembleProgressTimer); ensembleProgress.hidden=false; ensembleProgress.style.setProperty('--palette-progress',0); requestAnimationFrame(()=>requestAnimationFrame(()=>{ensembleProgressTimer=finishProgress(ensembleButton,ensembleProgress);})); });
 for(const name of ['volume','tempo','echo']) document.querySelector(`#sound-${name}`).addEventListener('input',event=>{document.querySelector(`#sound-${name}-value`).textContent=event.target.value+(name==='tempo'?'':'%');soundSettings();});
 soundButton.addEventListener('click',async()=>{if(soundPlaying){soundVisualPaused=true;setSoundPlaying(false);await soundscape.pause();return;}try{updateSoundscape();soundSettings();if(await soundscape.start()){soundVisualPaused=false;setSoundPlaying(true);}}catch(error){message.textContent=error.message;}});
 const layerPreferences = Object.fromEntries(names.map(name => [name, layerInputs[name].checked]));
@@ -662,9 +711,9 @@ let panelsInitialized=false, panelZ=110;
 const modePanels = {
   source: ['layers', 'colors', 'diagnostics', 'tonal-structure'],
   'color-space': ['artwork-dna', 'color-space'],
-  soundscape: ['soundscape']
+  soundscape: ['ensemble', 'soundscape']
 };
-const panelVisibility = {layers: true, colors: true, diagnostics: true, 'artwork-dna': true, 'tonal-structure': false, 'color-space': true, soundscape: true};
+const panelVisibility = {layers: true, colors: true, diagnostics: true, 'artwork-dna': true, 'tonal-structure': false, 'color-space': true, ensemble: true, soundscape: true};
 function switchModePanels(mode) {
   const active = modePanels[mode];
   for (const button of document.querySelectorAll('[data-toggle-panel]')) {
@@ -716,7 +765,7 @@ function placePanel(panel) {
   const spaceY = Math.max(0, innerHeight - panel.offsetHeight);
   const insetX = Math.min(margin, spaceX / 2);
   const insetY = Math.min(margin, spaceY / 2);
-  const left = panel.id === 'panel-colors' || panel.id === 'panel-diagnostics' || panel.id === 'panel-artwork-dna';
+  const left = panel.id === 'panel-colors' || panel.id === 'panel-diagnostics' || panel.id === 'panel-artwork-dna' || panel.id === 'panel-ensemble';
   const bottomControls=document.querySelector('#image-mode');
   const bottomReserve=Math.max(112, bottomControls.hidden ? 0 : innerHeight-bottomControls.getBoundingClientRect().top+24);
   if(panel.id === 'panel-colors') panel.style.maxHeight=`${Math.max(100,innerHeight-bottomReserve-12)}px`;
@@ -773,7 +822,7 @@ function setFabOpen(open) {
 }
 document.addEventListener('keydown', event=>{
   if(event.code!=='KeyH' || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !panelsInitialized) return;
-  if(event.target.closest('input, textarea, select, button, a, [contenteditable]:not([contenteditable="false"])')) return;
+  if(event.target.closest('input:not([type=range]):not([type=checkbox]):not([type=radio]), textarea, [contenteditable]:not([contenteditable="false"])')) return;
   event.preventDefault();
   const hidden=document.body.classList.toggle('workspace-ui-hidden');
   for(const element of [...floatingPanels, fab, document.querySelector('#about-button')]) element.inert=hidden;
@@ -783,9 +832,25 @@ fabButton.addEventListener('click',()=>setFabOpen(!fab.classList.contains('is-op
 document.addEventListener('click',event=>{if(fab.classList.contains('is-open') && !fab.contains(event.target)) setFabOpen(false);});
 document.addEventListener('keydown',event=>{if(event.key==='Escape'&&fab.classList.contains('is-open')){setFabOpen(false);fabButton.focus();}});
 window.addEventListener('resize',()=>{for(const panel of floatingPanels) if(!panel.hidden) placePanel(panel);});
+let watercolorTransition=null;
+function clearWatercolorTransition(){
+  if(watercolorTransition){watercolorTransition.remove();watercolorTransition=null;}
+}
 function showImage(file) {
   if (!file) return;
   if (!file.type.startsWith('image/')) { message.textContent = 'Select an image file.'; return; }
+  clearWatercolorTransition();
+  const keepWatercolor=Boolean(currentUrl) && !colorSpaceView.hidden && shaderStyle.value==='1';
+  if(keepWatercolor){
+    const overlay=document.createElement('div'), snapshot=document.createElement('canvas');
+    overlay.className='watercolor-transition';
+    snapshot.width=colorSpaceView.width; snapshot.height=colorSpaceView.height;
+    snapshot.getContext('2d').drawImage(colorSpaceView,0,0);
+    overlay.append(snapshot); imageFrame.append(overlay); watercolorTransition=overlay;
+    if(!matchMedia('(prefers-reduced-motion: reduce)').matches)
+      snapshot.animate([{opacity:1},{opacity:0}],{duration:600,easing:'ease-in-out',fill:'forwards'});
+    else snapshot.style.opacity='0';
+  }
   stopSoundscape();
   const id = ++requestId;
   if(currentUrl)lockLoadingPanels(id);
@@ -799,7 +864,7 @@ function showImage(file) {
   const introFadeStarted=performance.now();
   if(intro) emptyState.classList.add('intro-leaving');
   else { emptyState.hidden = true; previewState.hidden = false; }
-  imageFrame.setAttribute('aria-busy', 'true');
+  imageFrame.setAttribute('aria-busy', keepWatercolor ? 'false' : 'true');
   message.textContent = '';
   ++colorRequestVersion; clearTimeout(colorDebounce); activeColorImage=null;
   if (analysisWorker) { analysisWorker.terminate(); analysisWorker = null; }
@@ -890,6 +955,15 @@ function showImage(file) {
             setTimeout(()=>{if(id===requestId)document.body.classList.remove('intro-active','intro-image','intro-analysis','intro-windows','intro-panels');},1100);
           },remaining);
         }
+        if(watercolorTransition){
+          const overlay=watercolorTransition;
+          const delay=motionAllowed ? Math.max(0,600-(performance.now()-introFadeStarted)) : 0;
+          setTimeout(()=>{
+            if(id!==requestId || watercolorTransition!==overlay)return;
+            if(!motionAllowed){clearWatercolorTransition();return;}
+            overlay.animate([{opacity:1},{opacity:0}],{duration:300,fill:'forwards'}).finished.then(()=>{if(watercolorTransition===overlay)clearWatercolorTransition();}).catch(()=>{});
+          },delay);
+        }
         if (event.data.error) { message.textContent = 'The app could not analyze the image. Select a different image file.'; faceStatus.hidden = true; objectStatus.hidden = true; }
         else { tonalMap=event.data.tones;showTones();baseAnalysis = event.data.result; lastResult = { result: baseAnalysis, width, height }; diagnosticsResult=event.data.diagnostics; renderDiagnostics(diagnosticsResult); updateFusedAnalysis(); controls.hidden = false; shadeControls.hidden = false; const shadowImage=makeNormalizedImage(image); detectFaces(image, id, shadowImage); detectObjects(image, id, shadowImage); }
         finishPanelLoad(id,'analysis');
@@ -898,14 +972,14 @@ function showImage(file) {
       analysisWorker.onerror = () => {
         if (id !== requestId) return;
         document.body.classList.remove('intro-active','intro-image','intro-analysis','intro-windows','intro-panels');
-        imageFrame.classList.remove('replace-pending','replace-reveal');
+        imageFrame.classList.remove('replace-pending','replace-reveal'); clearWatercolorTransition();
         imageFrame.setAttribute('aria-busy', 'false'); faceStatus.hidden = true; objectStatus.hidden = true; message.textContent = 'The app could not analyze the image. Select a different image file.';
         finishPanelLoad(id,'analysis');
         analysisWorker.terminate(); analysisWorker = null;
       };
       analysisWorker.postMessage(pixels);
     } catch (error) {
-      console.error(error); imageFrame.classList.remove('replace-pending','replace-reveal'); document.body.classList.remove('intro-active','intro-image','intro-analysis','intro-windows','intro-panels'); imageFrame.setAttribute('aria-busy', 'false'); faceStatus.hidden = true; objectStatus.hidden = true;
+      console.error(error); clearWatercolorTransition(); imageFrame.classList.remove('replace-pending','replace-reveal'); document.body.classList.remove('intro-active','intro-image','intro-analysis','intro-windows','intro-panels'); imageFrame.setAttribute('aria-busy', 'false'); faceStatus.hidden = true; objectStatus.hidden = true;
       message.textContent = 'The app could not analyze the image. Select a different image file.';
       finishPanelLoad(id,'analysis');
     }
@@ -913,6 +987,7 @@ function showImage(file) {
   image.onerror = () => {
     URL.revokeObjectURL(nextUrl);
     if (id === requestId) {
+      clearWatercolorTransition();
       unlockLoadingPanels(id);
       imageFrame.setAttribute('aria-busy', 'false');
       document.body.classList.remove('intro-active','intro-image','intro-analysis','intro-windows','intro-panels');

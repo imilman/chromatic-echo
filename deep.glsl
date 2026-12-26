@@ -7,6 +7,7 @@ uniform float anchorCount,boundaryCount,boxCount,circleCount,edgeCharacter,maskP
 uniform sampler2D sources; uniform float sourceCount,lightSourceCount,sourceTextureWidth,falloffDist,bidpScale,falloffCurve,pixelRatio,intensity;
 uniform float soundLevel,soundActive,droneTime;
 uniform float colorSeparation,colorDensity;
+uniform float grainPost;
 uniform float shadowLevel,classicMix,attentionGain,gazeCount,textureSeed,detailLevel; uniform vec2 gaze0,gaze1,gaze2;
 uniform sampler2D quietField; uniform float quietDepth;
 uniform sampler2D chromaField; uniform float chromaDepth;
@@ -481,7 +482,7 @@ void main(){
  if(structureEnabled>.5){
    float grain=hash2(floor(gl_FragCoord.xy))-.5;
    float paper=noise2((p+vec2(soundLevel*.015,-soundLevel*.01))*140.0+47.0)-.5;
-   color=clamp(color+textureGain*vec3(grain*.012+paper*.008),0.0,1.0);
+   color=clamp(color+textureGain*vec3(grain*.012*(1.0-grainPost)+paper*.008),0.0,1.0);
  }
  float peak=max(color.r,max(color.g,color.b));color*=1.0+attentionGain*light*(1.0-peak);if(burnWeight>0.0){
    if(structureEnabled>.5){
@@ -515,6 +516,6 @@ void main(){
                       hash2(grainPixel+vec2(37.0,71.0)),
                       hash2(grainPixel+vec2(59.0,113.0)))-.5;
  float grainStrength=.65+.35*(1.0-abs(2.0*dot(displayColor,vec3(.2126,.7152,.0722))-1.0));
- displayColor=clamp(displayColor+textureGain*grainStrength*(vec3(grainL*.024)+chromaGrain*.018),0.0,1.0);
- gl_FragColor=vec4(displayColor,1.0);
+ displayColor=clamp(displayColor+(1.0-grainPost)*textureGain*grainStrength*(vec3(grainL*.024)+chromaGrain*.018),0.0,1.0);
+ gl_FragColor=vec4(displayColor,grainPost>.5 ? textureGain/1.2 : 1.0);
 }
