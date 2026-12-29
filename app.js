@@ -43,20 +43,25 @@ let mapImage;
 let vectorShader = null, shaderFrame = 0;
 const shaderVersion='structure';
 const shaderStyle=document.querySelector('#shader-style');
+const inkControls=document.querySelector('#ink-controls');
+const inkSliders=[...inkControls.querySelectorAll('input[type="range"]')];
+const inkSettings=()=>Object.fromEntries(inkSliders.map(input=>[input.id.slice(4),input.valueAsNumber/50]));
 const watercolorControls=document.querySelector('#watercolor-controls');
 const mixControls=document.querySelector('#mix-controls');
 const mixGroups=document.querySelector('.mix-groups');
 const watercolorSliders=[...watercolorControls.querySelectorAll('input[type="range"]')];
 const watercolorSettings=()=>Object.fromEntries(watercolorSliders.map(input=>[input.id.slice('watercolor-'.length),input.valueAsNumber/50]));
-for(const input of watercolorSliders)input.addEventListener('input',()=>{
+for(const input of [...watercolorSliders,...inkSliders])input.addEventListener('input',()=>{
   document.getElementById(input.id+'-value').textContent=input.value+'%';
   scheduleVectorShader();
 });
 shaderStyle.addEventListener('change',()=>{
   const watercolor=shaderStyle.value==='1';
+  inkControls.hidden=shaderStyle.value!=='2';
   watercolorControls.hidden=!watercolor;
-  mixControls.hidden=watercolor;
-  mixGroups.hidden=watercolor;
+  mixControls.hidden=watercolor || shaderStyle.value==='2';
+  mixGroups.hidden=watercolor || shaderStyle.value==='2';
+  paletteButton.hidden=false;
   updatePaletteProgress();scheduleVectorShader();
 });
 const dnaControls=createDNAControls(scheduleVectorShader);
@@ -64,6 +69,10 @@ const mixSettings=dnaControls.settings;
 let autoShaderSettings={falloffDist:100,bidpScale:.33,falloffCurve:.75};
 const paletteButton=document.querySelector('#shader-randomize');
 const paletteProgress=paletteButton.querySelector('.palette-progress');
+watercolorControls.hidden=true;
+mixControls.hidden=false;
+mixGroups.hidden=false;
+paletteButton.hidden=false;
 let paletteWasActive=false, paletteFinishTimer=0;
 function finishProgress(button, bar){
   bar.hidden=false; button.dataset.waiting='false';
@@ -71,7 +80,7 @@ function finishProgress(button, bar){
   return setTimeout(()=>{bar.hidden=true; bar.style.setProperty('--palette-progress',0);},400);
 }
 function updatePaletteProgress(){
-  const transition=shaderStyle.value==='0' ? vectorShader?.paletteProgress() : null;
+  const transition=shaderStyle.value==='0' ? vectorShader?.paletteProgress() : shaderStyle.value==='2' ? vectorShader?.inkProgress() : null;
   const progress=shaderStyle.value==='1' ? soundscape.watercolorPaletteProgress() : transition===null ? null : {waiting:false,value:transition};
   if(!progress && paletteWasActive){ paletteWasActive=false; clearTimeout(paletteFinishTimer); paletteFinishTimer=finishProgress(paletteButton,paletteProgress); }
   if(!progress){ paletteButton.title=''; paletteButton.setAttribute('aria-label','Change palette'); return; }
@@ -83,7 +92,8 @@ function updatePaletteProgress(){
 }
 paletteButton.addEventListener('click',()=>{
   if(!vectorShader)return;
-  vectorShader.randomize(shaderVersion,shaderStyle.value==='0');
+  if(shaderStyle.value==='2')vectorShader.changeInk();
+  else vectorShader.randomize(shaderVersion,shaderStyle.value==='0');
   if(shaderStyle.value==='1')soundscape.waitForWatercolorPalette();
   updatePaletteProgress();
   scheduleVectorShader();
@@ -119,9 +129,9 @@ function renderVectorShader(exportFullResolution=false) {
   if(!vectorShader) vectorShader=createVectorShader(colorSpaceView);
   if(!vectorShader) return false;
   const enabled=Object.fromEntries(names.map(name=>[name,markupVisible ? layerInputs[name].checked : Boolean(savedLayerState?.[name])]));
-  vectorShader.draw(lastResult?.result,lastResult?.width,lastResult?.height,enabled,colors,preview.getBoundingClientRect(),{version:shaderVersion,artStyle:Number(shaderStyle.value),drawSoundContours:soundscape.drawContours,drawSoundGuides:soundscape.drawGuides,watercolorSettings:watercolorSettings(),fluidPlaying:soundPlaying,fluidPaused:soundVisualPaused,tonalMap,exportFullResolution,...autoShaderSettings,...mixSettings,composition:tonalMap?.composition,surfaceField:tonalMap?.raw.surfaceField,quietField:tonalMap?.raw.quietField,chromaField:tonalMap?.raw.chromaField,boundaryField:tonalMap?.raw.boundaryField,tonalField:tonalMap?.raw.field,maskPower:2-.85*soundVisualLevel,attentionGain:.10+.38*soundVisualLevel, soundVisualLevel,soundVisualActive:(soundPlaying || soundVisualPaused),soundDroneTime:soundscape.dronePhase(),soundVisualForSource:(soundPlaying || soundVisualPaused) ? soundscape.visualLevel : null,diagnostics:diagnosticsResult,imageId:requestId,sourceWidth:mapImage?.naturalWidth,sourceHeight:mapImage?.naturalHeight,gazePeaks:(markupVisible ? mapLayers[1].toggle.checked : savedLayerState?.gaze) && mapLayers[1].ready ? mapLayers[1].peaks : []});
+  vectorShader.draw(lastResult?.result,lastResult?.width,lastResult?.height,enabled,colors,preview.getBoundingClientRect(),{version:shaderVersion,artStyle:Number(shaderStyle.value),drawSoundContours:soundscape.drawContours,watercolorSettings:watercolorSettings(),inkSettings:inkSettings(),fluidPlaying:soundPlaying,fluidPaused:soundVisualPaused,tonalMap,exportFullResolution,...autoShaderSettings,...mixSettings,composition:tonalMap?.composition,surfaceField:tonalMap?.raw.surfaceField,quietField:tonalMap?.raw.quietField,chromaField:tonalMap?.raw.chromaField,boundaryField:tonalMap?.raw.boundaryField,tonalField:tonalMap?.raw.field,maskPower:2-.85*soundVisualLevel,attentionGain:.10+.38*soundVisualLevel, soundVisualLevel,soundVisualActive:(soundPlaying || soundVisualPaused),soundDroneTime:soundscape.dronePhase(),inkSoundEvent:soundscape.latestVisualEvent(),inkDrops:soundscape.inkDrops(tonalMap?.composition),inkBrushStrokes:soundscape.inkBrushStrokes(),inkCircleWaves:soundscape.inkCircleWaves(),soundVisualForSource:(soundPlaying || soundVisualPaused) ? soundscape.visualLevel : null,diagnostics:diagnosticsResult,imageId:requestId,sourceWidth:mapImage?.naturalWidth,sourceHeight:mapImage?.naturalHeight,gazePeaks:(markupVisible ? mapLayers[1].toggle.checked : savedLayerState?.gaze) && mapLayers[1].ready ? mapLayers[1].peaks : []});
   updatePaletteProgress();
-  if(shaderStyle.value==='0' && vectorShader.paletteProgress()!==null)scheduleVectorShader();
+  if((shaderStyle.value==='0' && vectorShader.paletteProgress()!==null) || (shaderStyle.value==='2' && vectorShader.inkProgress()!==null))scheduleVectorShader();
   return true;
 }
 function showSaveFlash(){

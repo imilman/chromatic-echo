@@ -165,27 +165,37 @@
       </section>
       <section id="panel-color-space" class="floating-panel" aria-label="Color Space" hidden>
         <div class="panel-header" tabindex="0" aria-label="Move the Color Space panel with the arrow keys."><span>Color Space</span><button class="btn btn-ghost btn-sm btn-square panel-close" type="button" aria-label="Hide the Color Space panel" data-hide-panel="color-space"><i data-lucide="chevron-down"></i></button></div>
+        <div class="panel-content shader-controls">
+          <select id="shader-style" class="select select-sm" aria-label="Shader style">
+            <option value="0" selected>Lumination</option>
+            <option value="1">Watercolor</option>
+            <option value="2">Ink &amp; Graphite</option>
+            <option value="3" hidden disabled>Avant-garde</option>
+            <option value="4" hidden disabled>Expressionism</option>
+            <option value="5" hidden disabled>Linocut</option>
+          </select>
           <div class="tabs tabs-border tabs-sm mix-groups" role="radiogroup" aria-label="Color Space controls">
             <input type="radio" class="tab" name="mix-group" aria-label="Space" aria-controls="mix-space" checked>
             <input type="radio" class="tab" name="mix-group" aria-label="Light" aria-controls="mix-light">
             <input type="radio" class="tab" name="mix-group" aria-label="Pigment" aria-controls="mix-pigment">
           </div>
-        <div class="panel-content shader-controls">
-          <select id="shader-style" class="select select-sm" aria-label="Shader style">
-            <option value="0">Lumination</option>
-            <option value="1">Watercolor</option>
-            <option value="2" hidden disabled>Fauvism</option>
-            <option value="3" hidden disabled>Avant-garde</option>
-            <option value="4" hidden disabled>Expressionism</option>
-            <option value="5" hidden disabled>Linocut</option>
-          </select>
+          <div id="ink-controls" class="shader-controls" role="group" aria-label="Ink &amp; Graphite" hidden>
+            <label for="ink-flow">Ink flow <output id="ink-flow-value">50%</output></label>
+            <input id="ink-flow" class="range range-xs" type="range" min="0" max="100" value="50">
+            <label for="ink-fade">Ink drying <output id="ink-fade-value">50%</output></label>
+            <input id="ink-fade" class="range range-xs" type="range" min="0" max="100" value="50">
+            <label for="ink-graphite">Graphite fading <output id="ink-graphite-value">50%</output></label>
+            <input id="ink-graphite" class="range range-xs" type="range" min="0" max="100" value="50">
+            <label for="ink-grain">Paper grain <output id="ink-grain-value">50%</output></label>
+            <input id="ink-grain" class="range range-xs" type="range" min="0" max="100" value="50">
+          </div>
           <div id="watercolor-controls" class="shader-controls" role="group" aria-label="Watercolor" hidden>
             <label for="watercolor-flow">Flow <output id="watercolor-flow-value">50%</output></label>
             <input id="watercolor-flow" class="range range-xs" type="range" min="0" max="100" value="50">
             <label for="watercolor-fade">Paint fading <output id="watercolor-fade-value">50%</output></label>
             <input id="watercolor-fade" class="range range-xs" type="range" min="0" max="100" value="50">
-            <label for="watercolor-grain">Granulation <output id="watercolor-grain-value">50%</output></label>
-            <input id="watercolor-grain" class="range range-xs" type="range" min="0" max="100" value="50">
+            <label for="watercolor-grain">Granulation <output id="watercolor-grain-value">30%</output></label>
+            <input id="watercolor-grain" class="range range-xs" type="range" min="0" max="100" value="30">
           </div>
           <div id="mix-controls">
             <div id="mix-space" class="shader-controls" role="group" aria-label="Space">

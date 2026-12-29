@@ -39,6 +39,7 @@ function createVectorShader(canvas) {
   let deepLightSettings=new Map();
   let structurePaletteCache=null,structurePaletteImage=null,structureDiagnostics=null,structureLightSettings=new Map();
   let textureImageId, structureTextureSeed;
+  let inkEventImage,inkEvent=null,inkEventCount=0,inkDrift=[0,0],inkTarget=[0,0],inkDriftTick=0;
   let paletteTransition=null, displayedStructurePalette=null;
   const paletteTransitionDuration=1400;
   // Pigment-only palettes inspired by the supplied Kandinsky and Miró references.
@@ -195,9 +196,8 @@ function createVectorShader(canvas) {
   const fluidDisplay=makeProgram(`
     precision highp float;
     uniform sampler2D image;
-    uniform sampler2D guides;
     uniform vec2 resolution;
-    uniform float textureTime;
+    uniform sampler2D settled;
     uniform float textureStrength;
     uniform vec2 fluidSize;
     uniform float exportQuality;
@@ -214,46 +214,29 @@ function createVectorShader(canvas) {
       if(x<2.0) return pow(2.0-x,3.0)/6.0;
       return 0.0;
     }
-    vec3 smoothPigment(vec2 uv){
+    vec3 smoothPigment(sampler2D layer,vec2 uv){
       vec2 pos=uv*fluidSize-.5, base=floor(pos), f=fract(pos);
       vec3 color=vec3(0.0);
       for(int y=-1;y<=2;y++) for(int x=-1;x<=2;x++){
         vec2 offset=vec2(float(x),float(y));
-        color+=texture2D(image,(base+offset+.5)/fluidSize).rgb
+        color+=texture2D(layer,(base+offset+.5)/fluidSize).rgb
           *cubicWeight(offset.x-f.x)*cubicWeight(offset.y-f.y);
       }
       return color;
     }
     void main(){
       vec2 uv=vec2(gl_FragCoord.x,resolution.y-gl_FragCoord.y)/resolution;
-      vec3 c=exportQuality>.5 ? smoothPigment(uv) : texture2D(image,uv).rgb;
+      vec3 wet=exportQuality>.5 ? smoothPigment(image,uv) : texture2D(image,uv).rgb;
+      vec3 dry=exportQuality>.5 ? smoothPigment(settled,uv) : texture2D(settled,uv).rgb;
+      vec3 c=clamp(wet-dry,0.0,1.0);
+      // Stationary paper fibres. More pigment collects in the tooth as it dries.
       vec2 p=uv*resolution/min(resolution.x,resolution.y);
-      // Crossfade between independent noise seeds without a visible reset.
-      float seedTime=textureTime*.4;
-      float seed=floor(seedTime);
-      float blend=smoothstep(0.0,1.0,fract(seedTime));
-      vec2 seedOffset=vec2(37.17,91.31);
-      vec2 drift=vec2(textureTime*.13,textureTime*.08);
-      float grainA=noise(p*230.0+drift+seed*seedOffset)
-                 +.55*noise(p*510.0-drift*.7+seed*seedOffset);
-      float grainB=noise(p*230.0+drift+(seed+1.0)*seedOffset)
-                 +.55*noise(p*510.0-drift*.7+(seed+1.0)*seedOffset);
-      float granulation=mix(grainA,grainB,blend);
-      float pigment=clamp(length(vec3(1.0)-c)*1.8,0.0,1.0);
-      // Compare a wider neighborhood to identify the interior of broad washes.
-      vec2 span=vec2(.045)*min(resolution.x,resolution.y)/resolution;
-      vec3 left=texture2D(image,uv-vec2(span.x,0.0)).rgb;
-      vec3 right=texture2D(image,uv+vec2(span.x,0.0)).rgb;
-      vec3 top=texture2D(image,uv-vec2(0.0,span.y)).rgb;
-      vec3 bottom=texture2D(image,uv+vec2(0.0,span.y)).rgb;
-      float difference=(length(left-c)+length(right-c)+length(top-c)+length(bottom-c))*.25;
-      float interior=pigment*(1.0-smoothstep(.025,.16,difference));
-      // Vary pigment luminance proportionally, preserving its local hue.
-      float variation=(granulation-.775)*.10*textureStrength*pigment*(1.0-.8*interior);
-      c=clamp(c*(1.0+variation),0.0,1.0);
-      // Guides stay behind the paint and disappear as pigment covers them.
-      vec3 guide=texture2D(guides,uv).rgb;
-      c*=mix(guide,vec3(1.0),smoothstep(.03,.45,pigment));
+      vec2 q=mat2(.8,.6,-.6,.8)*p;
+      float tooth=noise(q*590.0+noise(p*113.0))-.5;
+      float fibre=noise(p*vec2(910.0,790.0)+17.0)-.5;
+      vec3 share=dry/max(vec3(.04),1.0-c);
+      vec3 density=exp(textureStrength*(.09*tooth+.06*fibre+share*(.19*tooth+.11*fibre)));
+      c=pow(c,density);
       vec3 srgb=mix(12.92*c,1.055*pow(max(c,0.0),vec3(1.0/2.4))-.055,step(vec3(.0031308),c));
       if(exportQuality>.5) srgb=clamp(srgb+(hash(gl_FragCoord.xy)-.5)/255.0,0.0,1.0);
       gl_FragColor=vec4(srgb,1.0);
@@ -274,20 +257,226 @@ function createVectorShader(canvas) {
       color=clamp(color+base.a*1.2*(strength*(vec3(grainL*.024)+chroma*.018)+vec3((hash2(pixel)-.5)*.012)),0.0,1.0);
       gl_FragColor=vec4(color,1.0);
     }`);
+  const inkSmudgeProgram=makeProgram(`
+    precision highp float;
+    uniform sampler2D baseImage, field, history, surface;
+    uniform vec2 resolution;
+    uniform vec2 fading; uniform float inkFlow;
+    uniform float amount, depth, time, retention, surfaceDepth, deltaTime, quantizeFrame;
+    uniform vec4 circleWaves[16],circleWaveTiming[16]; uniform float circleWaveCount;
+    float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+    float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);return mix(mix(hash(i),hash(i+vec2(1.,0.)),f.x),mix(hash(i+vec2(0.,1.)),hash(i+1.),f.x),f.y);}
+    // An uneven water front carries a narrow sediment line on the dry bank.
+    float inkPool(vec2 q,vec2 seed,float spread){
+      float angle=6.28318*hash(seed);
+      vec2 axis=vec2(cos(angle),sin(angle));
+      vec2 p=vec2(dot(q,axis),dot(q,vec2(-axis.y,axis.x)));
+      float stretch=mix(.92,1.38,hash(seed+9.0));
+      p*=vec2(1.0/stretch,stretch);
+      float stain=noise(p*1.35+seed);
+      float wet=smoothstep(-.55,.84,p.x+.6*(stain-.5));
+      p.y+=p.x*p.x*(hash(seed+5.0)-.5)*.63;
+      float tooth=noise(p*vec2(3.0,24.0)+seed+31.0);
+      float edge=.42*(stain-.5)+.11*(noise(p*4.1+seed)-.5);
+      edge-=wet*.21*smoothstep(.51,.91,tooth);
+      float dist=length(p)+edge;
+      float front=.64+.29*spread;
+      float softness=.085+wet*.355;
+      float body=1.0-smoothstep(front-softness,front+.55*softness,dist);
+      float rim=1.0-smoothstep(.01,.08,abs(dist-front+.045));
+      float load=.36+.47*(1.0-smoothstep(.06,.96,length(p+vec2(.36,.08))));
+      float bleed=1.0-smoothstep(front-.12,front+.34,dist);
+      return body*load*(.86+.24*stain)+.145*rim*(1.0-wet)+.16*wet*bleed;
+    }
+    // Project onto the unsigned fibre axis using its double-angle tensor.
+    // Near a reversal the projection passes through zero instead of flipping.
+    vec2 fibreFlow(vec2 at){
+      vec2 f=(texture2D(field,at).rg*255.0-128.0)/127.0;
+      vec2 t=(texture2D(surface,at).ba*255.0-128.0)/127.0;
+      float coherence=length(t);
+      vec2 projected=-.5*(coherence*f+vec2(t.x*f.x+t.y*f.y,t.y*f.x-t.x*f.y));
+      float scale=max(.035,length(f)) * max(.04,coherence);
+      return vec2(projected.x,-projected.y)/max(length(projected),.48*scale)
+             *sqrt(min(1.0,coherence));
+    }
+    void main(){
+      vec2 uv=gl_FragCoord.xy/resolution;
+      vec2 fieldUV=vec2(uv.x,1.0-uv.y);
+      vec2 force=(texture2D(field,fieldUV).rg*255.0-128.0)/127.0;
+      float strength=clamp(length(force)*depth,0.0,1.0);
+      vec2 direction=-vec2(force.x,-force.y)/max(length(force),.0001);
+      vec2 pos=uv*resolution/min(resolution.x,resolution.y);
+      // Sparse, independent finger-sized strokes. Each event fades in and out
+      // before a new set of positions is chosen, with no full-frame blur.
+      vec2 cell=floor(pos*3.2);
+      vec2 px=1.0/resolution;
+      vec2 span=px*max(2.0,.008*min(resolution.x,resolution.y));
+      vec2 leftFlow=fibreFlow(fieldUV-vec2(span.x,0.0));
+      vec2 rightFlow=fibreFlow(fieldUV+vec2(span.x,0.0));
+      vec2 upFlow=fibreFlow(fieldUV-vec2(0.0,span.y));
+      vec2 downFlow=fibreFlow(fieldUV+vec2(0.0,span.y));
+      vec2 flow=(4.0*fibreFlow(fieldUV)+leftFlow+rightFlow+upFlow+downFlow)*.125;
+      float seam=smoothstep(.22,1.05,max(length(leftFlow-rightFlow),length(upFlow-downFlow)))
+                 *clamp(surfaceDepth*2.0,0.0,1.0);
+      float alignment=dot(flow,flow);
+      vec2 textureAxis=flow/max(length(flow),.0001);
+      float mask=0.0, bestWeight=0.0, progress=0.0, fade=0.0, distanceFromCenter=0.0, distanceAlong=0.0, lateralDistance=0.0;
+      for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
+        vec2 id=cell+vec2(float(x),float(y));
+        // Each cell has its own clock, duration and phase; no global reset.
+        float duration=mix(3.8,6.2,hash(id+71.0));
+        float clock=time/duration+hash(id+13.0);
+        float epoch=floor(clock),phase=fract(clock);
+        float localFade=smoothstep(0.0,.12,phase)*(1.0-smoothstep(.76,1.0,phase));
+        float localProgress=clamp(phase/.9,0.0,1.0);
+        float seed=hash(id+epoch*37.17);
+        vec2 center=(id+vec2(hash(id+epoch*19.3+3.0),hash(id+epoch*31.7+17.0)))/3.2;
+        vec2 delta=pos-center;
+        vec2 axis=direction;
+        vec2 normal=vec2(-axis.y,axis.x);
+        float along=dot(delta,axis), across=dot(delta,normal);
+        float lengthStroke=.10+.12*hash(id+epoch*11.0+5.0);
+        float widthStroke=.018+.035*hash(id+epoch*13.0+9.0);
+        // The stroke starts narrow and opens in its direction of travel.
+        float forward=clamp(.5+.5*along/lengthStroke,0.0,1.0);
+        float spreadingWidth=widthStroke*mix(.38,3.8,forward);
+        float shape=exp(-pow(along/lengthStroke,4.0)-pow(across/spreadingWidth,2.0)*2.0);
+        float candidate=shape*step(.45,seed);
+        float weight=candidate*localFade;
+        if(weight>bestWeight){
+          bestWeight=weight;mask=candidate;progress=localProgress;fade=localFade;
+          distanceFromCenter=clamp(length(delta)/lengthStroke,0.0,1.0);
+          distanceAlong=forward;
+          lateralDistance=across;
+        }
+      }
+      float motion=progress*smoothstep(.015,.18,strength)*mask;
+      float textureInfluence=smoothstep(.05,.9,distanceFromCenter)*alignment*surfaceDepth;
+      vec2 blended=mix(direction,textureAxis,textureInfluence);
+      vec2 smearDirection=blended/max(length(blended),.0001);
+      vec2 displacement=smearDirection*min(resolution.x,resolution.y)/resolution*motion*.055*inkFlow;
+      // Backward sampling moves every pixel in the stroke, retaining texture
+      // and hard edges instead of averaging the stroke into a blurred line.
+      vec2 normal=vec2(-direction.y,direction.x);
+      // Inverse-map the diverging stroke back towards its narrow origin.
+      // This spreads pigment sideways instead of merely widening a mask.
+      float opening=smoothstep(.15,.95,distanceAlong)*mask*progress*smoothstep(.01,.12,amount);
+      vec2 sideways=normal*lateralDistance*(1.0-1.0/(1.0+opening*2.5*inkFlow));
+      vec2 source=clamp(uv-displacement-sideways*min(resolution.x,resolution.y)/resolution,vec2(0.0),vec2(1.0));
+      vec4 baseSample=texture2D(baseImage,uv);
+      vec3 base=baseSample.rgb;
+      vec3 moved=texture2D(baseImage,source).rgb;
+      float visibility=fade*smoothstep(.01,.12,amount)*(1.0-.55*smoothstep(.1,1.0,distanceAlong));
+      vec3 current=1.0-mix(base,moved,visibility);
+      vec2 aspect=resolution/min(resolution.x,resolution.y);
+      float circleInk=0.0;
+      for(int i=0;i<16;i++){
+        if(float(i)>=circleWaveCount)break;
+        vec4 wave=circleWaves[i], timing=circleWaveTiming[i];
+        float age=wave.z,duration=max(.01,timing.x),attack=max(.05,timing.y);
+        vec2 local=(fieldUV-wave.xy)*aspect/max(wave.w,.001);
+        // Integrate a short deposit once, then let the flow carry all of it.
+        float release=min(duration,clamp(attack+.24,.25,.65));
+        float dose=smoothstep(0.0,release,age)-retention*smoothstep(0.0,release,age-deltaTime);
+        if(dose<=0.0)continue;
+        vec2 q=local/1.85;
+        if(dot(q,q)>4.84)continue;
+        vec2 seed=wave.xy*113.0+timing.z*.17;
+        float spread=smoothstep(0.0,release*.56,age);
+        circleInk+=inkPool(q,seed,spread)*dose*1.48;
+      }
+
+
+      // Uneven wicking breaks up the advancing front along the paper fibres.
+      float wick=.55+.9*noise(pos*27.0+19.0);
+      vec2 drift=flow*min(resolution.x,resolution.y)/resolution*deltaTime*.036*inkFlow*wick*surfaceDepth*float(time>0.0);
+      // History advances by a small time-scaled step, not the full visual offset on every frame.
+      vec2 historyShift=(displacement*.65+sideways*min(resolution.x,resolution.y)/resolution*.65)*deltaTime*fade*smoothstep(.01,.12,amount);
+      // Brush coordinates start at the top of the image; history UVs start below.
+      vec2 push=(baseSample.ba*255.0-128.0)/127.0;
+      vec2 brushShift=push*abs(push)*vec2(.08,-.08)*min(resolution.x,resolution.y)/resolution*inkFlow;
+      // Both portions follow the paper flow; only part follows the brush.
+      vec2 trailSource=uv-historyShift-drift;
+      const float pickup=.42;
+      vec3 old=mix(texture2D(history,trailSource).rgb,
+                   texture2D(history,trailSource-brushShift).rgb,pickup);
+      // Diffuse wet ink, not graphite, even where the texture axis is weak.
+      // At a divide sample across the destination, not just upstream.
+      vec2 centre=mix(trailSource,uv,seam)-pickup*brushShift;
+      // Soften diluted edges in history without blurring the fresh deposit.
+      float diluted=smoothstep(.18,.70,old.r);
+      vec2 reach=px*(1.0+.65*diluted)+span*.65*seam;
+      float nearby=texture2D(history,centre+vec2(reach.x,0.0)).r
+                  +texture2D(history,centre-vec2(reach.x,0.0)).r
+                  +texture2D(history,centre+vec2(0.0,reach.y)).r
+                  +texture2D(history,centre-vec2(0.0,reach.y)).r;
+      old.r=mix(old.r,nearby*.25,1.0-exp(-deltaTime*inkFlow*(7.0+5.0*diluted+18.0*seam)));
+      // Thin residue dries faster than dense fresh ink, preventing a broad
+      // gray film from accumulating while keeping dark expressive marks.
+      float faintHistory=smoothstep(.65,.95,old.r);
+      float density=smoothstep(.18,.82,1.0-old.r);
+      vec2 rates=vec2(mix(.32,.065,density)+1.4*faintHistory,1.55)*fading;
+      vec2 decay=retention*exp(-deltaTime*rates);
+      // A sustained source is not a new coat on every frame.
+      vec2 nextTone=min(current.rg,mix(vec2(1.0),old.rg,decay));
+      nextTone.r*=exp(-circleInk);
+      // Let stochastic rounding clear pale washes without a white cutoff.
+      float jitter=hash(floor(gl_FragCoord.xy)+vec2(quantizeFrame*13.1,quantizeFrame*7.7));
+      vec2 quantized=floor(clamp(nextTone,0.0,1.0)*255.0+jitter)/255.0;
+      gl_FragColor=vec4(quantized,1.0,1.0);
+    }`);
+  const inkCopyProgram=makeProgram(`
+    precision highp float;
+    uniform sampler2D image; uniform vec2 resolution; uniform float pixelScale, paperGrain; uniform vec3 inkColor;
+    float paperHash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+    float paperNoise(vec2 p){
+      vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);
+      return mix(mix(paperHash(i),paperHash(i+vec2(1.,0.)),f.x),mix(paperHash(i+vec2(0.,1.)),paperHash(i+1.),f.x),f.y);
+    }
+    void main(){
+      vec2 uv=gl_FragCoord.xy/resolution;
+      vec2 layers=texture2D(image,uv).rg;
+      // Independent ink and graphite transmit light through both layers.
+      float tone=layers.r*layers.g;
+      vec2 pixel=gl_FragCoord.xy/max(pixelScale,.001);
+      float fiber=paperNoise(vec2(pixel.x*.34,pixel.y*.65)+19.0)-.5;
+      float grain=paperNoise(pixel*.85+43.0)-.5;
+      float pores=paperNoise(pixel*.14+71.0)-.5;
+      // Paper is present in pale washes; dark pools stay dense and whites clean.
+      float wash=smoothstep(.08,.42,tone)*(1.0-smoothstep(.94,1.0,tone));
+      float paper=.004*(grain+fiber*.5);
+      float granulation=wash*(fiber*.075+grain*.04+pores*.035);
+      float shade=clamp(tone+paperGrain*(paper+granulation),0.0,1.0);
+      gl_FragColor=vec4(mix(inkColor,vec3(1.0),shade),1.0);
+    }`);
+  const inkHistory=[gl.createTexture(),gl.createTexture()], inkHistoryFB=[gl.createFramebuffer(),gl.createFramebuffer()];
+  let inkHistoryIndex=0,inkHistoryWidth=0,inkHistoryHeight=0,inkHistoryImage=null,inkLastTick=0,inkWasPlaying=false,inkFrame=0,inkColorIndex=-1;
+  const inkColors=[[.035,.052,.095],[.09,.048,.036],[.045,.075,.057],[.07,.045,.075],[.10,.075,.045]];
+  const inkRandom=stream('ink');
+  function pickInk(){
+    const count=inkColors.length;
+    if(inkColorIndex<0)return Math.floor(inkRandom()*count);
+    return (inkColorIndex+1+Math.floor(inkRandom()*(count-1)))%count;
+  }
+  let inkTransition=null;
+  function currentInkColor(){
+    if(!inkTransition)return inkColors[inkColorIndex];
+    const t=Math.min(1,(performance.now()-inkTransition.start)/paletteTransitionDuration),ease=t*t*(3-2*t);
+    const color=inkTransition.from.map((v,i)=>v+(inkColors[inkColorIndex][i]-v)*ease);
+    if(t>=1)inkTransition=null;
+    return color;
+  }
   const grainFramebuffer=gl.createFramebuffer(),grainTexture=gl.createTexture();
   let grainWidth=0,grainHeight=0;
   const fluid=createWatercolorFluid(), fluidTexture=gl.createTexture();
-  let fluidTextureTime=0, fluidTextureTick=null;
+  const sedimentTexture=gl.createTexture();
   if(vertex) gl.deleteShader(vertex);
-  if(!grainProgram || !fluidDisplay || !equationSpace || !deepProgram || !combinedProgram || !lightProgram || !toneProgram || !sampleProgram || !spaceProgram) return null;
+  if(!inkCopyProgram || !inkSmudgeProgram || !grainProgram || !fluidDisplay || !equationSpace || !deepProgram || !combinedProgram || !lightProgram || !toneProgram || !sampleProgram || !spaceProgram) return null;
   const buffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
   const locations=(program,names)=>Object.fromEntries(names.map(name=>[name,gl.getUniformLocation(program,name)]));
   const soundShapesTexture=gl.createTexture();
   const soundShapesCanvas=document.createElement('canvas');
   const soundShapesContext=soundShapesCanvas.getContext('2d');
-  const guideCanvas=document.createElement('canvas');
-  const guideContext=guideCanvas.getContext('2d');
-  const guideTexture=gl.createTexture();
   const lineMotionCanvas=document.createElement('canvas');
   const lineMotionContext=lineMotionCanvas.getContext('2d');
   const linePaintCanvas=document.createElement('canvas');
@@ -309,7 +498,7 @@ function createVectorShader(canvas) {
   const sample=locations(sampleProgram,['lightBuffer','background','ambient0','ambient1','ambient2','ambient3','temperatureShares','flowMode']);
   const spaceDefault=locations(spaceProgram,['pencilAngle','pencilSpacing','pencilLength','pencilCurve','pencilEdgeNoise','pencilEdgeSoftness','pencilDensity','pencilMode','pencilPixelRatio','shapeCircles[0]','shapeBoxes[0]','circleCount','boxCount','maskPower','resolution','palette0','palette1','palette2','palette3','anchors[0]','anchorCount','boundaries[0]','boundaryCount','exposure','vibrance','gaze0','gaze1','gaze2','gazeCount','edgeCharacter','combinedMode']);
   const equationSpaceUniforms=locations(equationSpace,[...Object.keys(spaceDefault),'sources','sourceCount','sourceTextureWidth','palettePhase','falloffDist','bidpScale','falloffCurve','pixelRatio','intensity']);
-  const deepUniforms=locations(deepProgram,[...Object.keys(spaceDefault),'palette4','palette5','artStyle','grainPost','colorSeparation','colorDensity','sources','sourceCount','lightSourceCount','sourceTextureWidth','falloffDist','bidpScale','falloffCurve','pixelRatio','intensity','shadowLevel','classicMix','attentionGain','textureSeed','detailLevel','structureMap','compositionField','compositionDepth','structureTone','surfaceField','surfaceDepth','tonalField','tonalDepth','edgeField','boundaryDepth','chromaField','chromaDepth','quietField','quietDepth','structureEnabled','soundLevel','soundActive','droneTime','boundaryTexture','boundaryTextureWidth','relations[0]','relationParams[0]','relationColorsA[0]','relationColorsB[0]','relationCount']);
+  const deepUniforms=locations(deepProgram,[...Object.keys(spaceDefault),'palette4','palette5','artStyle','grainPost','colorSeparation','colorDensity','sources','sourceCount','lightSourceCount','sourceTextureWidth','falloffDist','bidpScale','falloffCurve','pixelRatio','intensity','shadowLevel','classicMix','attentionGain','textureSeed','inkCompositionShift','inkDrops[0]','inkDropCount','inkStrokes[0]','inkStrokeTimes[0]','inkSweepEnds[0]','inkStrokeCount','inkStep','detailLevel','structureMap','compositionField','compositionDepth','structureTone','surfaceField','surfaceDepth','tonalField','tonalDepth','edgeField','boundaryDepth','chromaField','chromaDepth','quietField','quietDepth','structureEnabled','soundLevel','soundActive','droneTime','boundaryTexture','boundaryTextureWidth','relations[0]','relationParams[0]','relationColorsA[0]','relationColorsB[0]','relationCount']);
   const floatTexture=gl.getExtension('OES_texture_float'), floatBuffer=gl.getExtension('WEBGL_color_buffer_float'), floatBlend=gl.getExtension('EXT_float_blend');
   const type=floatTexture && floatBuffer && floatBlend ? gl.FLOAT : gl.UNSIGNED_BYTE;
   const equationTexture=gl.createTexture(),boundaryTexture=gl.createTexture();
@@ -366,7 +555,22 @@ function createVectorShader(canvas) {
     gl.bindFramebuffer(gl.FRAMEBUFFER,framebuffer);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,texture,0);
     return gl.checkFramebufferStatus(gl.FRAMEBUFFER)===gl.FRAMEBUFFER_COMPLETE;
   }
-  return { paletteProgress() { return paletteTransition ? Math.min(1,(performance.now()-paletteTransition.start)/paletteTransitionDuration) : null; }, randomize(version,animate=false) { if(version==='structure' && animate && displayedStructurePalette)paletteTransition={from:displayedStructurePalette,imageId:structurePaletteImage,start:performance.now()}; else paletteTransition=null; variation++; if(version==='equation') {equationPalette=null;} else if(version==='structure') {structurePaletteCache=null;} else if(version==='combined') {randomPalette=null;} else {if(rankedPalettes.length>1) paletteIndex=(paletteIndex+1)%Math.min(8,rankedPalettes.length);metadata=new WeakMap();} }, draw(result,width,height,enabled,colors,rect,settings) {
+  function presentInk(outputWidth,outputHeight,fittedWidth,grain) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+    gl.viewport(0,0,outputWidth,outputHeight);
+    gl.useProgram(inkCopyProgram);bindPosition(inkCopyProgram);
+    gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,inkHistory[inkHistoryIndex]);
+    gl.uniform1i(gl.getUniformLocation(inkCopyProgram,'image'),0);
+    gl.uniform2f(gl.getUniformLocation(inkCopyProgram,'resolution'),outputWidth,outputHeight);
+    gl.uniform1f(gl.getUniformLocation(inkCopyProgram,'pixelScale'),outputWidth/Math.max(1,fittedWidth));
+    // Export reuses the preview's colour and paper grain.
+    if(grain!==undefined){
+      gl.uniform1f(gl.getUniformLocation(inkCopyProgram,'paperGrain'),grain);
+      gl.uniform3fv(gl.getUniformLocation(inkCopyProgram,'inkColor'),currentInkColor());
+    }
+    gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+  }
+  return { changeInk() {const from=currentInkColor();inkColorIndex=pickInk();inkTransition={from,start:performance.now()};}, inkProgress() {return inkTransition ? Math.min(1,(performance.now()-inkTransition.start)/paletteTransitionDuration) : null;}, paletteProgress() { return paletteTransition ? Math.min(1,(performance.now()-paletteTransition.start)/paletteTransitionDuration) : null; }, randomize(version,animate=false) { if(version==='structure' && animate && displayedStructurePalette)paletteTransition={from:displayedStructurePalette,imageId:structurePaletteImage,start:performance.now()}; else paletteTransition=null; variation++; if(version==='equation') {equationPalette=null;} else if(version==='structure') {structurePaletteCache=null;} else if(version==='combined') {randomPalette=null;} else {if(rankedPalettes.length>1) paletteIndex=(paletteIndex+1)%Math.min(8,rankedPalettes.length);metadata=new WeakMap();} }, draw(result,width,height,enabled,colors,rect,settings) {
     if(seed!==null && runImage!==settings.imageId){
       runImage=settings.imageId;
       variation=0;
@@ -393,8 +597,30 @@ function createVectorShader(canvas) {
     const scale=cw/Math.max(1,rect.width);
     if(fit<1) console.warn(`Color Space resolution limited by WebGL: ${cw}×${ch} (requested ${targetWidth}×${targetHeight})`);
     if(canvas.width!==outputWidth || canvas.height!==outputHeight){canvas.width=outputWidth;canvas.height=outputHeight;}
+    // A 2x snapshot must not resize or advance the preview's feedback buffers.
+    if(settings.exportFullResolution && settings.artStyle===2 && settings.version!=='equation'
+        && inkHistoryWidth>0 && inkHistoryImage===settings.imageId){
+      presentInk(outputWidth,outputHeight,fittedWidth);
+      return;
+    }
     // Modulate light reach and intensity gently from the actual sound output.
     const soundLevel=settings.soundVisualLevel || 0;
+    if(inkColorIndex<0 || inkEventImage!==settings.imageId){
+      inkColorIndex=pickInk();
+      inkTransition=null;
+      inkEventImage=settings.imageId;inkEvent=null;inkEventCount=0;inkDrift=[0,0];inkTarget=[0,0];inkDriftTick=0;}
+    if(settings.artStyle===2 && settings.inkSoundEvent!=null && settings.inkSoundEvent!==inkEvent){
+      inkEvent=settings.inkSoundEvent;inkEventCount++;
+      const angle=inkEventCount*2.399963, radius=.10+.04*(inkEventCount%3);
+      inkTarget=[Math.cos(angle)*radius,Math.sin(angle)*radius];
+    }
+    const driftNow=performance.now(),driftDt=inkDriftTick ? Math.min(.1,(driftNow-inkDriftTick)/1000) : 0;
+    inkDriftTick=driftNow;
+    if(settings.soundVisualActive && !settings.exportFullResolution){
+      const blend=1-Math.exp(-driftDt*1.2);
+      inkDrift[0]+=(inkTarget[0]-inkDrift[0])*blend;inkDrift[1]+=(inkTarget[1]-inkDrift[1])*blend;
+    }
+
     
     const equation=settings.version==='equation';
     const combined=settings.version==='combined' || settings.version==='structure' || equation;
@@ -403,6 +629,7 @@ function createVectorShader(canvas) {
     const composite=compositeDefault;
     if(settings.version==='flow' || combined) {
       let structureMasses=[],structureRelations=[];
+      const originalPoints=result?.points || [];
       if(settings.version==='structure' && result) {
         // Preserve every analysed segment and its position; synthetic axes remain
         // marked as such and retain their lower visual weight.
@@ -483,7 +710,7 @@ function createVectorShader(canvas) {
       boundaries.slice(0,8).forEach((line,i)=>packedBoundaries.set(line,i*4));
       if(combined) {
         const sources=[];
-        const add=(element,a,b,isPoint=false,radius=0,extent=null,isShadow=false,groupKey=null,isMass=false,visualOverride=null)=>{
+        const add=(element,a,b,isPoint=false,radius=0,extent=null,isShadow=false,groupKey=null,isMass=false,visualOverride=null,clearOnly=false)=>{
           if(equation && !equationColors.has(element)) equationColors.set(element,equationRandomColor());
           let rgb=equation ? equationColors.get(element) : settings.version==='structure' ? palette.entries[isPoint ? 3 : 1].rgb : combinedColor(element,isPoint);
           if(settings.version==='structure') rgb=palette.entries[element.colorRole ?? 1].rgb;
@@ -495,7 +722,7 @@ function createVectorShader(canvas) {
             const contrast=Math.max(0,Math.min(1,element.contrast ?? .5));
             bidp=.65;curve=.9+1.3*contrast;distance=1.15-.4*contrast;
           }
-          sources.push([...a,...b,...rgb,0,isMass ? .25 : isPoint ? 1 : 0,radius,size,isShadow ? 1 : 0,...(equation ? [] : [bidp,(curve-.7)/1.8,(distance-.65)/.7,settings.version==='structure' ? (element.weight ?? .55) : 0,visualOverride ?? settings.soundVisualForSource?.(a,b,isPoint) ?? 0,0,0,0])]);
+          sources.push([...a,...b,...rgb,0,isMass ? .25 : isPoint ? 1 : 0,radius,size,isShadow ? 1 : 0,...(equation ? [] : [bidp,(curve-.7)/1.8,(distance-.65)/.7,settings.version==='structure' ? (element.weight ?? .55) : 0,visualOverride ?? settings.soundVisualForSource?.(a,b,isPoint) ?? 0,clearOnly ? 1 : 0,0,0])]);
         };
         for(const [role,name] of ['vertical','horizontal','diagonal'].entries()) if(enabled[name]) for(const line of result?.[name] || []) {
           if(settings.version==='structure') line.colorRole=[1,2,4][role];
@@ -503,6 +730,13 @@ function createVectorShader(canvas) {
         }
         if(enabled.points || settings.version==='structure') for(const point of result?.points || [])
           add(point,[point.x/width,point.y/height],[point.x/width,point.y/height],true,point.radius/width);
+        // Include original sounding points for clearing, even when Structure has
+        // replaced its displayed focal list with ranked centres.
+        if(settings.artStyle===2 && enabled.points) for(const point of originalPoints){
+          const a=[point.x/width,point.y/height];
+          if(!(result?.points || []).some(p=>Math.hypot(p.x-point.x,p.y-point.y)<1))
+            add(point,a,a,true,point.radius/width,null,false,null,false,null,true);
+        }
         for(const name of ['faces','objects']) if(enabled[name]) for(const box of result?.[name] || []) {
           const center=[box.x+box.width*.5,box.y+box.height*.5];
           const boxPulse=!equation ? (settings.soundVisualForSource?.(center,center,true,[box.x,box.y,box.width,box.height]) ?? 0) : 0;
@@ -517,7 +751,10 @@ function createVectorShader(canvas) {
         if(sources.length>maxSources) {console.error('Equation: too many light sources');return;}
         const sourceBytes=new Uint8Array(Math.max(1,sources.length)*texelsPerSource*4);
         sources.forEach((source,i)=>source.forEach((v,j)=>sourceBytes[i*texelsPerSource*4+j]=Math.round(Math.max(0,Math.min(1,v))*255)));
-        if(grainPost){
+        const inkPost=settings.artStyle===2 && !equation;
+        // Use elapsed wall time when frames are slow, but never count a paused interval.
+        const now=performance.now(),dt=inkPost && settings.fluidPlaying && inkWasPlaying && inkLastTick ? Math.min(2,(now-inkLastTick)/1000) : 0;
+        if(grainPost || inkPost){
           gl.bindTexture(gl.TEXTURE_2D,grainTexture);
           gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
           gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
@@ -708,21 +945,6 @@ function createVectorShader(canvas) {
             gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,faceShapesCanvas);
 
           }
-          if(settings.artStyle===1){
-            if(guideCanvas.width!==cw || guideCanvas.height!==ch){
-              guideCanvas.width=cw;guideCanvas.height=ch;
-            }
-            guideContext.fillStyle='#fff';
-            guideContext.fillRect(0,0,cw,ch);
-            settings.drawSoundGuides(guideContext,cw,ch,scale);
-            gl.activeTexture(gl.TEXTURE0);
-            gl.bindTexture(gl.TEXTURE_2D,guideTexture);
-            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
-            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
-            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
-            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
-            gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,guideCanvas);
-          }
           gl.uniform1i(space.quietField,0);
           gl.uniform1f(space.quietDepth,quiet ? settings.quietDepth : 0);
           const relationCoords=new Float32Array(24),relationParams=new Float32Array(18),relationColorsA=new Float32Array(18),relationColorsB=new Float32Array(18);
@@ -739,6 +961,17 @@ function createVectorShader(canvas) {
           if(settings.version==='structure' && (structureTextureSeed===undefined || textureImageId!==settings.imageId)) {
             textureImageId=settings.imageId;structureTextureSeed=stream('texture')()*1000;
           }
+          gl.uniform2fv(space.inkCompositionShift,inkDrift);
+          const drops=settings.inkDrops || [], packedDrops=new Float32Array(64);
+          drops.slice(0,16).forEach((drop,i)=>packedDrops.set(drop,i*4));
+          gl.uniform4fv(space['inkDrops[0]'],packedDrops);
+          gl.uniform1f(space.inkDropCount,Math.min(16,drops.length));
+          const strokes=(settings.inkBrushStrokes || []).slice(0,16),strokeData=new Float32Array(64),strokeTimes=new Float32Array(64),sweepEnds=new Float32Array(64);
+          strokes.forEach((stroke,i)=>{strokeData.set(stroke.slice(0,4),i*4);strokeTimes.set(stroke.slice(4,8),i*4);sweepEnds.set(stroke.slice(8,12),i*4);});
+          gl.uniform4fv(space['inkStrokes[0]'],strokeData);gl.uniform4fv(space['inkStrokeTimes[0]'],strokeTimes);
+          gl.uniform4fv(space['inkSweepEnds[0]'],sweepEnds);
+          gl.uniform1f(space.inkStrokeCount,strokes.length);
+          gl.uniform1f(space.inkStep,dt);
           gl.uniform1f(space.soundLevel,settings.artStyle ? soundLevel : 0);gl.uniform1f(space.soundActive,settings.soundVisualActive ? 1 : 0);gl.uniform1f(space.droneTime,settings.soundDroneTime || 0);gl.uniform1f(space.textureSeed,settings.version==='structure' ? structureTextureSeed : palette.textureSeed);
           const fine=settings.diagnostics?.fine || 0,coarse=settings.diagnostics?.coarse || 0;
           gl.uniform1f(space.detailLevel,Math.max(0,Math.min(1,fine/Math.max(.001,fine+coarse))));
@@ -770,18 +1003,57 @@ function createVectorShader(canvas) {
           gl.uniform1f(gl.getUniformLocation(grainProgram,'textureSeed'),structureTextureSeed);
           gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
         }
-        if(settings.artStyle===1){
-          const now=performance.now();
-          if(settings.fluidPlaying && !settings.exportFullResolution){
-            if(fluidTextureTick!==null)fluidTextureTime+=Math.min(.1,Math.max(0,(now-fluidTextureTick)/1000));
-            fluidTextureTick=now;
-          } else {
-            fluidTextureTick=null;
-            if(!settings.fluidPaused && !settings.fluidPlaying)fluidTextureTime=0;
+        if(inkPost){
+          const reset=inkHistoryWidth!==outputWidth || inkHistoryHeight!==outputHeight || inkHistoryImage!==settings.imageId;
+          if(reset){
+            inkHistoryWidth=outputWidth;inkHistoryHeight=outputHeight;inkHistoryImage=settings.imageId;inkLastTick=0;inkWasPlaying=false;
+            for(let i=0;i<2;i++){
+              gl.bindTexture(gl.TEXTURE_2D,inkHistory[i]);
+              gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+              gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+              gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,outputWidth,outputHeight,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+              gl.bindFramebuffer(gl.FRAMEBUFFER,inkHistoryFB[i]);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,inkHistory[i],0);
+              gl.clearColor(1,1,1,1);gl.clear(gl.COLOR_BUFFER_BIT);
+            }
           }
+          inkLastTick=now;inkWasPlaying=Boolean(settings.fluidPlaying);
+          const next=1-inkHistoryIndex;
+          gl.bindFramebuffer(gl.FRAMEBUFFER,inkHistoryFB[next]);gl.viewport(0,0,outputWidth,outputHeight);
+          gl.useProgram(inkSmudgeProgram);bindPosition(inkSmudgeProgram);
+          gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,grainTexture);
+          gl.uniform1i(gl.getUniformLocation(inkSmudgeProgram,'baseImage'),0);
+          gl.activeTexture(gl.TEXTURE3);gl.bindTexture(gl.TEXTURE_2D,compositionTexture);
+          gl.uniform1i(gl.getUniformLocation(inkSmudgeProgram,'field'),3);
+          gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,inkHistory[inkHistoryIndex]);
+          gl.uniform1i(gl.getUniformLocation(inkSmudgeProgram,'history'),1);
+          gl.activeTexture(gl.TEXTURE4);gl.bindTexture(gl.TEXTURE_2D,surfaceTexture);
+          gl.uniform1i(gl.getUniformLocation(inkSmudgeProgram,'surface'),4);
+          const ink=settings.inkSettings;
+          gl.uniform1f(gl.getUniformLocation(inkSmudgeProgram,'surfaceDepth'),settings.surfaceField ? settings.surfaceDepth : 0);
+          gl.uniform1f(gl.getUniformLocation(inkSmudgeProgram,'inkFlow'),ink?.flow ?? 1);
+          gl.uniform2f(gl.getUniformLocation(inkSmudgeProgram,'fading'),ink?.fade ?? 1,ink?.graphite ?? 1);
+          gl.uniform1f(gl.getUniformLocation(inkSmudgeProgram,'deltaTime'),dt);
+          gl.uniform2f(gl.getUniformLocation(inkSmudgeProgram,'resolution'),outputWidth,outputHeight);
+          gl.uniform1f(gl.getUniformLocation(inkSmudgeProgram,'amount'),settings.soundVisualActive ? Math.min(1,soundLevel*3) : 0);
+          gl.uniform1f(gl.getUniformLocation(inkSmudgeProgram,'depth'),settings.composition ? settings.compositionDepth : 0);
+          gl.uniform1f(gl.getUniformLocation(inkSmudgeProgram,'time'),settings.soundDroneTime || 0);
+          gl.uniform1f(gl.getUniformLocation(inkSmudgeProgram,'retention'),reset ? 0 : 1);
+          gl.uniform1f(gl.getUniformLocation(inkSmudgeProgram,'quantizeFrame'),settings.fluidPlaying ? ++inkFrame : inkFrame);
+          const waves=(settings.inkCircleWaves || []).slice(0,16),waveData=new Float32Array(64),waveTiming=new Float32Array(64);
+          waves.forEach((wave,i)=>{waveData.set(wave.slice(0,4),i*4);waveTiming.set(wave.slice(4,8),i*4);});
+          gl.uniform4fv(gl.getUniformLocation(inkSmudgeProgram,'circleWaves[0]'),waveData);
+          gl.uniform4fv(gl.getUniformLocation(inkSmudgeProgram,'circleWaveTiming[0]'),waveTiming);
+          gl.uniform1f(gl.getUniformLocation(inkSmudgeProgram,'circleWaveCount'),waves.length);
+
+
+          gl.drawArrays(gl.TRIANGLE_STRIP,0,4);inkHistoryIndex=next;
+          presentInk(outputWidth,outputHeight,fittedWidth,ink?.grain ?? 1);
+        }
+        if(settings.artStyle===1){
+          const grain=settings.watercolorSettings?.grain ?? .6;
           const fluidFrame=settings.exportFullResolution && (settings.fluidPlaying || settings.fluidPaused)
             ? fluid.currentFrame()
-            : fluid.update(canvas,performance.now(),settings.fluidPlaying && !settings.exportFullResolution,settings.imageId,!settings.fluidPlaying && !settings.fluidPaused,settings.surfaceField,width,height,lineMotionCanvas,eraserCanvas,lineEraserCanvas,settings.watercolorSettings?.flow ?? 1,settings.watercolorSettings?.fade ?? 1,cw/renderScale,ch/renderScale);
+            : fluid.update(canvas,performance.now(),settings.fluidPlaying && !settings.exportFullResolution,settings.imageId,!settings.fluidPlaying && !settings.fluidPaused,settings.surfaceField,width,height,lineMotionCanvas,eraserCanvas,lineEraserCanvas,settings.watercolorSettings?.flow ?? 1,settings.watercolorSettings?.fade ?? 1,cw/renderScale,ch/renderScale,grain);
           if(settings.fluidPlaying || settings.fluidPaused){
             gl.activeTexture(gl.TEXTURE0);
             gl.bindTexture(gl.TEXTURE_2D,fluidTexture);
@@ -792,14 +1064,18 @@ function createVectorShader(canvas) {
             gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,fluidFrame);
             gl.useProgram(fluidDisplay);bindPosition(fluidDisplay);
             gl.uniform1i(gl.getUniformLocation(fluidDisplay,'image'),0);
-            gl.activeTexture(gl.TEXTURE1);
-            gl.bindTexture(gl.TEXTURE_2D,guideTexture);
-            gl.uniform1i(gl.getUniformLocation(fluidDisplay,'guides'),1);
             gl.uniform2f(gl.getUniformLocation(fluidDisplay,'resolution'),cw,ch);
             gl.uniform2f(gl.getUniformLocation(fluidDisplay,'fluidSize'),fluidFrame.width,fluidFrame.height);
             gl.uniform1f(gl.getUniformLocation(fluidDisplay,'exportQuality'),settings.exportFullResolution ? 1 : 0);
-            gl.uniform1f(gl.getUniformLocation(fluidDisplay,'textureTime'),fluidTextureTime);
-            gl.uniform1f(gl.getUniformLocation(fluidDisplay,'textureStrength'),settings.watercolorSettings?.grain ?? 1);
+            gl.activeTexture(gl.TEXTURE1);
+            gl.bindTexture(gl.TEXTURE_2D,sedimentTexture);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+            gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,fluid.sediment);
+            gl.uniform1i(gl.getUniformLocation(fluidDisplay,'settled'),1);
+            gl.uniform1f(gl.getUniformLocation(fluidDisplay,'textureStrength'),grain);
+            gl.activeTexture(gl.TEXTURE0);
             gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
           }
         }

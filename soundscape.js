@@ -176,7 +176,7 @@ function createSoundscape(canvas, onEnsembleComplete, onPhrase=()=>{}) {
   const colors=['#9ec5ff','#9ce2d1','#c5a8f4','#f6d599','#f3b5b4','#b9cfa7','#f5dfff'];
   function update(result,w,h,enabled,diagnostics,gazePeaks=[],imageId=null,music=null) {
     nextMusic=music;reportPhrase();
-    if(soundPaletteImage!==imageId){soundPaletteImage=imageId;soundPalette=null;}
+    if(soundPaletteImage!==imageId){soundPaletteImage=imageId;soundPalette=null;brushGestures.clear();lastBrushPath.clear();}
     if(!soundPalette && diagnostics) soundPalette=selectSoundVariants(diagnostics);
     // Weighted hue chooses a shared tonal centre; neutral palettes default to A.
     let hueX=0,hueY=0;
@@ -242,24 +242,6 @@ function createSoundscape(canvas, onEnsembleComplete, onPhrase=()=>{}) {
     const glow=ctx2d.createRadialGradient(w*.5,h*.46,0,w*.5,h*.46,Math.max(w,h)*.75);glow.addColorStop(0,'#203c50');glow.addColorStop(1,'#101621');ctx2d.fillStyle=glow;ctx2d.fillRect(0,0,w,h);
     drawContours(ctx2d,w,h,dpr);
     if(playing) frame=requestAnimationFrame(draw);
-  }
-  function drawGuides(ctx,w,h,pixelRatio){
-    ctx.save();
-    ctx.strokeStyle='#c7c7c7';
-    ctx.lineWidth=Math.max(1,pixelRatio);
-    for(const source of [...sources,...reflectors]){
-      ctx.beginPath();
-      if(source.shape==='line'){
-        ctx.moveTo(source.x1*w,source.y1*h);
-        ctx.lineTo(source.x2*w,source.y2*h);
-      } else if(source.shape==='circle'){
-        ctx.arc(source.x*w,source.y*h,source.radius*Math.min(w,h),0,Math.PI*2);
-      } else {
-        ctx.rect(source.x1*w,source.y1*h,(source.x2-source.x1)*w,(source.y2-source.y1)*h);
-      }
-      ctx.stroke();
-    }
-    ctx.restore();
   }
   function drawContours(ctx2d,w,h,dpr,filled=false,shapeGroup=null,palette=null){
     ctx2d.save();
@@ -329,12 +311,21 @@ function createSoundscape(canvas, onEnsembleComplete, onPhrase=()=>{}) {
       }
     }
     pulses=pulses.filter(p=>time-p.startedAt<Math.max(p.waveDuration+1,p.duration,p.sound.carry || 0));
-    for(const pulse of pulses){
+    const figures=filled ? pulses.filter(p=>!usesBrush(p)) : pulses;
+    if(filled && ['boxes','eraser','lines'].includes(shapeGroup)){
+      for(const gesture of brushGestures.values()){
+        const {source,startedAt,finish,colorEvent}=gesture;
+        if(time<startedAt || time>=finish)continue;
+        const group=colorEvent.erase ? 'eraser' : 'boxes';
+        if(shapeGroup===group || shapeGroup==='lines')figures.push({...source,startedAt,colorEvent,gesture});
+      }
+    }
+    for(const pulse of figures){
       if(filled && (shapeGroup==='eraser' || shapeGroup==='eraserLines') && !pulse.colorEvent.erase)continue;
       if(shapeGroup==='eraserLines' && pulse.shape!=='line')continue;
       if(shapeGroup==='eraser' && pulse.shape==='line')continue;
       if(filled && shapeGroup!=='eraser' && shapeGroup!=='eraserLines' && shapeGroup!=='lines' && pulse.colorEvent.erase)continue;
-      if((shapeGroup==='lines' || shapeGroup==='linePaint') && pulse.shape!=='line')continue;
+      if((shapeGroup==='lines' || shapeGroup==='linePaint') && pulse.shape!=='line' && !pulse.gesture)continue;
       if(shapeGroup==='faces' && pulse.type!==4)continue;
       if(shapeGroup==='boxes' && (pulse.shape!=='box' || pulse.type===4))continue;
       if(shapeGroup==='other' && pulse.shape!=='circle')continue;
@@ -360,6 +351,19 @@ function createSoundscape(canvas, onEnsembleComplete, onPhrase=()=>{}) {
       if(newPigment && paletteWait && pulse.startedAt>=paletteWait.after){
         paletteWait=null;
       }
+      if(pulse.gesture){
+        const tip=watercolorTip(pulse.gesture,elapsed,w,h);
+        if(!tip)continue;
+        if(shapeGroup==='lines'){
+          // Keep the soft velocity mask separate from the pigment footprint.
+          ctx2d.fillStyle=pigment;
+          ctx2d.globalAlpha=tip.opacity*.52;
+          contour(tip,0);
+        }else{
+          paintWatercolorTip(ctx2d,pulse.gesture,tip,elapsed,w,h,pigment);
+        }
+        continue;
+      }
       // The source contour fades faster than its sound; waves are unaffected.
       const visibleDuration=Math.max(pulse.attack+.10,pulse.duration*.4);
       let figure=pulse;
@@ -376,7 +380,7 @@ function createSoundscape(canvas, onEnsembleComplete, onPhrase=()=>{}) {
         const release=Math.max(0,(visibleDuration-elapsed)/(visibleDuration-pulse.attack));
         ctx2d.fillStyle=ctx2d.strokeStyle=pigment;ctx2d.globalAlpha=.75*Math.min(attack,release);contour(figure,0);
       }
-      if(shapeGroup==='lines')continue;
+      if(shapeGroup==='lines' || (filled && pulse.shape==='circle'))continue;
       const age=elapsed/pulse.waveDuration;
       ctx2d.fillStyle=ctx2d.strokeStyle=pigment;
       if(age<1){
@@ -396,6 +400,171 @@ function createSoundscape(canvas, onEnsembleComplete, onPhrase=()=>{}) {
       }
     }
     ctx2d.restore();
+  }
+  // Visual gestures outlive the sound pulses. Never restart a brush mid-sweep.
+  const brushGestures=new Map(),lastBrushPath=new Map();
+  const isBrushBox=p=>p.shape==='box' && p.x2>p.x1 && p.y2>p.y1;
+  const usesBrush=p=>isBrushBox(p) && types[p.type]==='objects';
+  function beginBrushGesture(source,startedAt,bridge,colorEvent){
+    const previous=brushGestures.get(source.key);
+    if(previous && startedAt<previous.finish)return false;
+    const beat=60/tempo;
+    const seed=startedAt*37+source.x*131+source.y*79;
+    const vary=i=>{const n=Math.sin(seed+i*43.7)*43758.5453;return n-Math.floor(n);};
+    // 1 zigzag, 2 S sweep, 3 arch, 4 open loop. Weight by physical aspect.
+    const w=(source.x2-source.x1)*aspectX;
+    const h=(source.y2-source.y1)*aspectY;
+    const paths=Math.max(w,h)>1.55*Math.min(w,h) ? [1,2,2,3,3] : [1,2,3,4,4];
+    const pathChoices=paths.filter(path=>path!==lastBrushPath.get(source.key));
+    const path=pathChoices[Math.floor(vary(12)*pathChoices.length)];
+    lastBrushPath.set(source.key,path);
+    const passes=path===4 || vary(0)>=.55 ? 4 : 3;
+    // Follow the lead's score rather than the closely spaced voices of a chord.
+    const attacks=[];
+    let at=bridge ? nextNoteAt : Math.max(audio.currentTime-.05,nextNoteAt);
+    for(let i=phrase.step;i<phrase.melody.beats.length;i++){
+      if(at>startedAt)attacks.push(at-startedAt);
+      at+=beat*phrase.melody.beats[i];
+    }
+    if(!phrase.music?.restBeats)attacks.push(at-startedAt);
+    const ends=[];
+    let start=0;
+    for(let i=0;i<passes;i++){
+      const target=start+Math.max(.88,Math.min(1.55,beat*(1+vary(i+1)*.5)));
+      // Skip rapid attacks and coast through rests on the original pulse.
+      const choices=attacks.filter(t=>t-start>=Math.max(.75,beat*.85) && t-start<=Math.min(1.8,beat*1.65));
+      const nearest=choices.reduce((best,t)=>Math.abs(t-target)<Math.abs(best-target)?t:best,choices[0] ?? target);
+      // Occasionally let one brush coast past an accent rather than turn in unison.
+      start=i>0 && vary(i+7)<.22 ? target : nearest;
+      ends.push(start);
+    }
+    brushGestures.set(source.key,{source,startedAt,path,ends,finish:startedAt+start,colorEvent,seed,widthScale:1+vary(15)});
+    return true;
+  }
+
+  // Only the moving contact enters Watercolor. Its trail lives in the fluid grid.
+  // Like the line warp in deep.glsl, combine broad gradient noise with a
+  // weaker octave. Sample by path progress so paint and water stay together.
+  function brushWander(t,seed){
+    const cell=Math.floor(t),f=t-cell;
+    const blend=f*f*f*(f*(f*6-15)+10);
+    const a=Math.cos(seed+cell*2.37)*f;
+    const b=Math.cos(seed+(cell+1)*2.37)*(f-1);
+    return a+(b-a)*blend;
+  }
+  function watercolorTip(gesture,age,w,h){
+    const {source,path,ends,seed}=gesture;
+    const count=ends.length;
+    const k=ends.findIndex(end=>age<end);
+    if(k<0)return null;
+    const start=k ? ends[k-1] : 0;
+    const t=(age-start)/(ends[k]-start);
+    const ease=path===1 ? .88 : .42;
+    const head=t+ease*(t*t*(3-2*t)-t);
+    const u=(k+head)/count;
+    const scale=Math.min(w,h);
+    const bw=(source.x2-source.x1)*w,bh=(source.y2-source.y1)*h;
+    const phase=seed*2.17;
+    let x=u-.5,y;
+    if(path===1){
+      x=(k%2 ? .5-head : head-.5)*.82;
+      y=u-.5+.055*Math.sin(Math.PI*head)*Math.sin(phase+k);
+    }else if(path===2){
+      y=.35*Math.sin(2*Math.PI*u+.4*Math.sin(phase));
+    }else if(path===3){
+      y=.33-(.68+.09*Math.sin(phase))*4*u*(1-u);
+    }else{
+      const angle=phase+u*(4.9+.48*Math.sin(phase));
+      x=(.39-.09*u)*Math.cos(angle);
+      y=(.39-.09*u)*Math.sin(angle);
+    }
+    const travel=u*(path===1 ? 1.4*count : 3.6);
+    const bend=.20*Math.sin(Math.PI*u);
+    x+=bend*(brushWander(travel,phase)+.08*brushWander(2*travel,phase+7));
+    y+=bend*(brushWander(travel,phase+1.7)+.08*brushWander(2*travel,phase+19));
+    if(Math.sin(seed)<0)x=-x;
+    if(Math.cos(seed)<0)y=-y;
+    if(bh>bw)[x,y]=[y,x];
+    // Cap the contact independently of the path length, even for full-frame boxes.
+    const lift=Math.max(0,(u-.12)/.88);
+    const initial=.96+.04*Math.sin(phase);
+    const taper=lift**1.35;
+    const pressure=(.96+.04*Math.sin(phase+u*9))*(1-taper)+.72*initial*taper;
+    const radius=Math.min(.096,Math.max(.020,Math.min(bw,bh)/scale*(path===4 ? .30 : .40)))*pressure*gesture.widthScale;
+    return {shape:'circle',x:source.x+x*bw/w,y:source.y+y*bh/h,radius,
+      opacity:Math.min(1,age/.18)*(1-.32*u)*(1-.62*lift**5)};
+  }
+  // Integrate the moving contact over each segment. Adjacent intervals share
+  // the same cumulative boundary, so there is no end cap at frame boundaries.
+  const washTile=document.createElement('canvas');
+  const washCtx=washTile.getContext('2d');
+  function wetFraction(x){
+    const t=Math.max(0,Math.min(1,.5+.5*x));
+    return t*t*(3-2*t);
+  }
+  function paintWatercolorTip(ctx,gesture,tip,age,w,h,color){
+    const from=Math.max(0,age-.5,gesture.lastPaintAge ?? 0);
+    if(age<=from)return;
+    gesture.lastPaintAge=age;
+    const scale=Math.min(w,h),steps=Math.ceil((age-from)/.025);
+    const points=[watercolorTip(gesture,from,w,h)];
+    let pad=points[0].radius*scale;
+    for(let i=1;i<=steps;i++){
+      const p=i===steps ? tip : watercolorTip(gesture,from+(age-from)*i/steps,w,h);
+      points.push(p);
+      pad=Math.max(pad,p.radius*scale);
+    }
+    // Only rasterize the local swept area, at roughly fluid-grid resolution.
+    const unit=Math.max(1,scale/480);
+    const xs=points.map(p=>p.x*w),ys=points.map(p=>p.y*h);
+    const left=Math.floor(Math.min(...xs)-1.5*pad),top=Math.floor(Math.min(...ys)-1.5*pad);
+    const cols=Math.ceil((Math.max(...xs)+1.5*pad-left)/unit);
+    const rows=Math.ceil((Math.max(...ys)+1.5*pad-top)/unit);
+    if(washTile.width<cols || washTile.height<rows){
+      washTile.width=Math.max(cols,washTile.width);
+      washTile.height=Math.max(rows,washTile.height);
+    }
+    const dose=new Float32Array(cols*rows);
+    for(let i=1;i<=steps;i++){
+      const dx=xs[i]-xs[i-1],dy=ys[i]-ys[i-1],length=Math.hypot(dx,dy);
+      if(length<1e-6)continue;
+      const tx=dx/length,ty=dy/length;
+      const a=points[i-1],b=points[i],r=(a.radius+b.radius)*.5*scale;
+      const spent=gesture.paintDistance ?? 0;
+      gesture.paintDistance=spent+length/scale;
+      const middle=spent+.5*length/scale;
+      const bias=.32*Math.sin(gesture.seed*2+middle*8);
+      // Surface pigment releases over the first few brush widths. The
+      // remaining wash drains slowly from the bristles through the gesture.
+      const initialRadius=gesture.initialRadius ??= points[0].radius;
+      const surface=1.45*Math.exp(-middle/(2.5*initialRadius));
+      const wash=.94*Math.exp(-middle*1.1);
+      const load=surface+wash*(a.opacity+b.opacity)*.5;
+      const reach=.85*r;
+      for(let y=0;y<rows;y++)for(let x=0;x<cols;x++){
+        const px=left+(x+.5)*unit-xs[i-1],py=top+(y+.5)*unit-ys[i-1];
+        const side=(py*tx-px*ty)/r;
+        if(Math.abs(side)>=1)continue;
+        const along=px*tx+py*ty+.18*r*side;
+        const fraction=wetFraction(along/reach)-wetFraction((along-length)/reach);
+        const profile=(1-side*side)**2*(1+bias*side*2);
+        dose[y*cols+x]+=fraction*profile*load;
+      }
+    }
+    const [red,green,blue]=color.match(/\d+/g).map(Number);
+    const tile=washCtx.createImageData(cols,rows);
+    // The fluid pass multiplies incoming pigment by elapsed time.
+    const rate=Math.min(.08,age-from);
+    for(let i=0;i<dose.length;i++){
+      const j=i*4;
+      tile.data[j]=red;tile.data[j+1]=green;tile.data[j+2]=blue;
+      tile.data[j+3]=255*(1-Math.exp(-.38*dose[i]/rate));
+    }
+    washCtx.putImageData(tile,0,0);
+    ctx.save();
+    ctx.globalAlpha=1;
+    ctx.drawImage(washTile,0,0,cols,rows,left,top,cols*unit,rows*unit);
+    ctx.restore();
   }
   function note(source,performance,reflection=null) {
     const {frequency:freq,dark,accent,span,instrument}=performance;
@@ -475,8 +644,11 @@ function createSoundscape(canvas, onEnsembleComplete, onPhrase=()=>{}) {
     oscillator.onended=()=>{oscillator.disconnect();if(vibrato){vibrato.disconnect();vibratoDepth.disconnect();}filter.disconnect();gain.disconnect();pan.disconnect();activeVoices.delete(voice);};
     const visual=reflection || source;
     const colorEvent={start:now,colorIndex:null,visible:performance.visual!==false,shape:visual.shape,line:visual.shape==='line' && performance.visual!==false};
+    if(colorEvent.visible && usesBrush(visual)){
+      colorEvent.visible=beginBrushGesture(visual,now,performance.bridge || Boolean(reflection),colorEvent);
+    }
     pendingWatercolorNotes.push(colorEvent);
-    if(performance.visual!==false)pulses.push({...visual,colorEvent,startedAt:now,attack,duration,peak,held,waveDuration:2.6,reflected:!!reflection,heard:new Set(),origin:source,sound:{...performance,family,variant}});
+    if(performance.visual!==false)pulses.push({...visual,colorEvent,startedAt:now,beatSeconds:60/Math.max(1,tempo),attack,duration,peak,held,waveDuration:2.6,reflected:!!reflection,heard:new Set(),origin:source,sound:{...performance,family,variant}});
     return duration;
   }
   // Distance in units of the short image side, matching the drawn wavefront.
@@ -742,7 +914,7 @@ function createSoundscape(canvas, onEnsembleComplete, onPhrase=()=>{}) {
     await context.suspend();
     return token===transportVersion && context===audio;
   }
-  function stop(){watercolorColorIndex=0;watercolorFigureCounts.clear();watercolorLineIndex=0;pendingWatercolorNotes=[];if(paletteWait){paletteWait.after=0;paletteWait.started=null;paletteWait.target=null;}restStart=Infinity;inRest=false;onPhrase(null);generation++;transportVersion++;playing=false;activeVoices.clear();visualStates.clear();lastSpatialNote.clear();phrase=null;clearTimeout(timer);cancelAnimationFrame(frame);pulses=[];if(audio){const old=audio;if(master)master.disconnect();audio=null;master=null;pauseGain=null;wet=null;delay=null;hallSend=null;hallWet=null;analyser=null;audioSamples=null;padVoices=[];padGain=null;old.close().catch(()=>{});}draw();}
+  function stop(){watercolorColorIndex=0;watercolorFigureCounts.clear();watercolorLineIndex=0;pendingWatercolorNotes=[];if(paletteWait){paletteWait.after=0;paletteWait.started=null;paletteWait.target=null;}restStart=Infinity;inRest=false;onPhrase(null);generation++;transportVersion++;playing=false;activeVoices.clear();visualStates.clear();lastSpatialNote.clear();phrase=null;clearTimeout(timer);cancelAnimationFrame(frame);pulses=[];brushGestures.clear();lastBrushPath.clear();if(audio){const old=audio;if(master)master.disconnect();audio=null;master=null;pauseGain=null;wet=null;delay=null;hallSend=null;hallWet=null;analyser=null;audioSamples=null;padVoices=[];padGain=null;old.close().catch(()=>{});}draw();}
   function settings(values){volume=values.volume;echo=values.echo;tempo=values.tempo;character=values.character || 'auto';mode=values.mode || 'auto';const nextInstrument=['classic','psaltery','strings','chamber','bells'].includes(values.instrumentSet) ? values.instrumentSet : 'classic';if(nextInstrument!==instrumentSet)completedPhrases=0;instrumentSet=nextInstrument;if(delay && audio)delay.delayTime.setTargetAtTime(character==='auto' && interpretation ? .24+.20*interpretation.openness : .32,audio.currentTime,.2);if(master)master.gain.setTargetAtTime(volume*.65,audio.currentTime,.08);if(wet)wet.gain.setTargetAtTime(echo*.28,audio.currentTime,.08);if(hallWet)hallWet.gain.setTargetAtTime(echo*hallMix,audio.currentTime,.08);if(!playing || audio?.state==='suspended')draw();}
   function level(){if(!playing || !analyser || !audioSamples || audio.state!=='running')return 0;analyser.getFloatTimeDomainData(audioSamples);let sum=0;for(const sample of audioSamples)sum+=sample*sample;const rms=Math.sqrt(sum/audioSamples.length);let flash=0;for(const pulse of pulses){const age=audio.currentTime-pulse.startedAt;if(age>=0 && age<2.0)flash=Math.max(flash,Math.exp(-age*2.8));}return volume>0 ? Math.min(1,Math.max(flash,Math.max(0,rms-.004)*18)) : 0;}
   function visualLevel(a,b,isPoint,box=null){
@@ -781,7 +953,7 @@ function createSoundscape(canvas, onEnsembleComplete, onPhrase=()=>{}) {
     if(!audio || audio.state!=='running')return {waiting:true};
     const now=audio.currentTime;
     if(paletteWait.started===null){paletteWait.started=now;paletteWait.after=now;}
-    const scheduled=pulses.filter(p=>p.startedAt>=paletteWait.after && p.startedAt>now && p.colorEvent.watercolorColor===undefined);
+    const scheduled=pulses.filter(p=>p.colorEvent.visible && p.startedAt>=paletteWait.after && p.startedAt>now && p.colorEvent.watercolorColor===undefined);
     const target=scheduled.length ? Math.min(...scheduled.map(p=>p.startedAt)) : nextNoteAt>now ? nextNoteAt : null;
     if(target!==null)paletteWait.target=target;
     if(paletteWait.target===null || paletteWait.target<=paletteWait.started)return {waiting:true};
@@ -789,10 +961,65 @@ function createSoundscape(canvas, onEnsembleComplete, onPhrase=()=>{}) {
   }
   // Use the drone audio clock for a slow visual
   // movement rather than attempting to follow its inaudibly fast waveform.
+  function latestVisualEvent(){
+    if(!playing || !audio || audio.state!=='running')return null;
+    let latest=null;
+    for(const pulse of pulses)if(!pulse.reflected && pulse.startedAt<=audio.currentTime && (latest===null || pulse.startedAt>latest))latest=pulse.startedAt;
+    return latest;
+  }
+  function inkDrops(composition){
+    if(!playing || !audio || audio.state!=='running')return [];
+    const now=audio.currentTime;
+    return pulses.filter(p=>!p.reflected && p.shape==='line' && now>=p.startedAt && now-p.startedAt<3.5)
+      .slice(-16).map(p=>{
+        // Stable per-note offsets: an existing drop never changes its centre.
+        const seed=Math.sin(p.startedAt*127.1+(p.x||0)*311.7+(p.y||0)*73.3)*43758.5453;
+        const r=seed-Math.floor(seed), angle=r*Math.PI*2;
+        const grid=composition?.data,gw=composition?.width || 0,gh=composition?.height || 0;
+        const ix=Math.max(0,Math.min(gw-1,Math.floor(p.x*gw))),iy=Math.max(0,Math.min(gh-1,Math.floor(p.y*gh)));
+        const k=(iy*gw+ix)*4,fx=grid ? (grid[k]-128)/127 : 0,fy=grid ? (grid[k+1]-128)/127 : 0;
+        const spread=.012+.035*((r*7.13)%1);
+        const t=.2+.6*((r*3.17)%1);
+        const originX=p.x1+(p.x2-p.x1)*t,originY=p.y1+(p.y2-p.y1)*t;
+        const x=Math.max(.015,Math.min(.985,originX+(Math.cos(angle)*spread+fx*.045)/aspectX));
+        const y=Math.max(.015,Math.min(.985,originY+(Math.sin(angle)*spread+fy*.045)/aspectY));
+        const radius=Math.max(.012,Math.min(.12,(.018+(p.size||.1)*.16)*(.45+1.6*((r*11.7)%1))));
+        return [x,y,now-p.startedAt,radius];
+      });
+  }
+  function inkCircleWaves(){
+    if(!playing || !audio || audio.state!=='running' || volume<=0)return [];
+    const now=audio.currentTime;
+    return pulses.filter(p=>p.shape==='circle' && now>=p.startedAt && now-p.startedAt<p.duration)
+      .slice(-16).map(p=>{
+        // Use the exact sounding centre, including reflected circular events.
+        // Only texture changes per event; the response never drifts away.
+        const sourceRadius=Math.max(0,p.radius || 0);
+        const finalRadius=.03+.05*(sourceRadius/(sourceRadius+.08));
+        return [p.x,p.y,now-p.startedAt,finalRadius/1.85,p.duration,p.attack,p.startedAt,0];
+      });
+  }
+  function inkBrushStrokes(){
+    if(!playing || !audio || audio.state!=='running')return [];
+    const now=audio.currentTime;
+    const strokes=[];
+    for(const [key,gesture] of brushGestures){
+      const {source:p,startedAt,path,ends,finish}=gesture;
+      if(now>finish+.65){brushGestures.delete(key);continue;}
+      if(p.shape==='box' && now>=startedAt)strokes.push([p.x1,p.y1,p.x2,p.y2,now-startedAt,ends.length,startedAt,path,...ends]);
+    }
+    for(const p of pulses){
+      if(p.reflected || now<p.startedAt || now-p.startedAt>=3.5)continue;
+      const face=isBrushBox(p) && types[p.type]==='faces';
+      if(!face && p.shape!=='line')continue;
+      strokes.push([p.x1,p.y1,p.x2,p.y2,now-p.startedAt,Math.max(.08,p.attack),p.startedAt,face ? -p.beatSeconds : 0]);
+    }
+    return strokes.sort((a,b)=>Number(b[7]>0)-Number(a[7]>0) || b[6]-a[6]).slice(0,16);
+  }
   function dronePhase(){return playing && audio && audio.state!=='closed' && volume>0 ? audio.currentTime : 0;}
   function instrumentAssignments(){
     const profile=ensemble || {texture:.4,energy:.4,brightness:.4,tension:.4};
     return sources.map(source=>({type:source.type,axisKind:source.axisKind,x:source.x,y:source.y,family:chooseSoundFamily(source,profile,instrumentSet)}));
   }
-  return {update,start,pause,stop,settings,draw,level,visualLevel,drawContours,drawGuides,dronePhase,waitForWatercolorPalette,watercolorPaletteProgress,instrumentAssignments};
+  return {update,start,pause,stop,settings,draw,level,visualLevel,drawContours,dronePhase,latestVisualEvent,inkDrops,inkBrushStrokes,inkCircleWaves,waitForWatercolorPalette,watercolorPaletteProgress,instrumentAssignments};
 }

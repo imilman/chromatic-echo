@@ -1240,3 +1240,5 @@ body.workspace-ui-hidden :is(#panel-colors, #panel-diagnostics, #panel-artwork-d
 .ensemble-list li span { display: block; margin-top: 3px; color: color-mix(in oklab, var(--color-base-content) 65%, transparent); }
 
 .save-flash { position: absolute; inset: 0; z-index: 20; pointer-events: none; outline: 3px solid white; outline-offset: 3px; box-shadow: 0 0 0 7px rgba(0,0,0,.55); }
+
+#shader-randomize[hidden] { display: none; }

@@ -6,6 +6,9 @@ uniform sampler2D boundaryTexture; uniform float boundaryTextureWidth; uniform v
 uniform float anchorCount,boundaryCount,boxCount,circleCount,edgeCharacter,maskPower;
 uniform sampler2D sources; uniform float sourceCount,lightSourceCount,sourceTextureWidth,falloffDist,bidpScale,falloffCurve,pixelRatio,intensity;
 uniform float soundLevel,soundActive,droneTime;
+uniform vec2 inkCompositionShift;
+uniform vec4 inkDrops[16]; uniform float inkDropCount;
+uniform vec4 inkStrokes[16],inkStrokeTimes[16],inkSweepEnds[16]; uniform float inkStrokeCount,inkStep;
 uniform float colorSeparation,colorDensity;
 uniform float grainPost;
 uniform float shadowLevel,classicMix,attentionGain,gazeCount,textureSeed,detailLevel; uniform vec2 gaze0,gaze1,gaze2;
@@ -188,9 +191,109 @@ vec3 paintStudy(vec2 uv, vec2 p, vec2 aspect){
  return color+(noise2(p*420.0)-.5)*.022+(shadowLevel-.5)*.08;
 }
 
+// Work in short-side units, sweeping along the longer dimension of the box.
+float brushBend(float t,float stepY,float curve,float phase){
+ return t*(1.0-t)*stepY*(curve+.36*sin(6.28318*t+phase));
+}
+vec2 brushPath(float path,float u,vec2 size,float phase){
+ if(path==2.0)return size*vec2(.05+.90*u,.5+(.32+.06*cos(phase))*sin(6.28318*u+.35*sin(phase)));
+ if(path==3.0)return size*vec2(.04+.92*u,.81-(.65+.10*sin(phase))*4.0*u*(1.0-u));
+ float angle=phase+u*(4.9+.48*sin(phase));
+ return size*(.5+(.385-.095*u)*vec2(cos(angle),sin(angle)));
+}
+vec2 brushPoint(vec2 a,vec2 b,vec2 bow,float t){
+ return mix(a,b,t)+4.0*t*(1.0-t)*bow;
+}
+float boxBrush(vec2 pos,vec2 size,float age,float passes,vec4 ends,float path,float seed,inout vec2 drag){
+ bool vertical=size.y>size.x;
+ if(vertical){size=size.yx;pos=pos.yx;}
+ vec2 key=vec2(seed,seed*.37);
+ vec2 orientation=vec2(hash2(key+13.0)<.5 ? -1.0 : 1.0,hash2(key+29.0)<.5 ? -1.0 : 1.0);
+ pos=(pos-.5*size)*orientation+.5*size;
+ float stepY=size.y/passes;
+ float radius=max(.012,stepY*mix(.72,1.02,hash2(key+7.0)));
+ if(path==4.0)radius*=.72;
+ vec2 margin=vec2(2.3*radius);
+ if(any(lessThan(pos,-margin)) || any(greaterThan(pos,size+margin)))return 0.0;
+ float phase=hash2(key+23.0)*6.28318;
+ float mark=0.0,start=0.0;
+ vec2 a=vec2(size.x*.16*hash2(key+31.0),stepY*.13);
+ if(path>1.0)a=brushPath(path,0.0,size,phase);
+ for(int j=0;j<4;j++){
+   float k=float(j);
+   if(k>=passes || age<=start)break;
+   // Shared turning points keep the path continuous despite unequal sweep times.
+   vec2 id=key+vec2(k*17.0,43.0);
+   float inset=.015+.21*hash2(id);
+   float next=k+1.0;
+   float y=next==passes ? next-.10 : next+.72*(hash2(id+2.0)-.5);
+   vec2 b=vec2(size.x*(mod(k,2.0)<.5 ? 1.0-inset : inset),stepY*y);
+   vec2 bow=vec2(0.0);
+   if(path>1.0){
+     b=brushPath(path,next/passes,size,phase);
+     bow=brushPath(path,(k+.5)/passes,size,phase)-.5*(a+b);
+   }
+   float end=ends[j];
+   float fraction=clamp((age-start)/(end-start),0.0,1.0);
+   float ease=mix(.78,.94,hash2(id+6.0));
+   if(path>1.0)ease*=.46;
+   float head=mix(fraction,smoothstep(0.0,1.0,fraction),ease);
+   vec2 ab=b-a;
+   float t=clamp(dot(pos-a,ab)/max(dot(ab,ab),.0000001),0.0,head);
+   // Refine the nearest point on each curved section along its tangent.
+   if(path>1.0)for(int n=0;n<2;n++){
+     vec2 tangent=ab+4.0*(1.0-2.0*t)*bow;
+     t=clamp(t+dot(pos-brushPoint(a,b,bow,t),tangent)/max(dot(tangent,tangent),1e-7),0.0,head);
+   }
+   float u=(k+t)/passes;
+   float curve=1.7*(hash2(id+4.0)-.5);
+   float bend=brushBend(t,stepY,curve,phase+k);
+   vec2 d=pos-(path==1.0 ? mix(a,b,t)+vec2(0.0,bend) : brushPoint(a,b,bow,t));
+   float pressure=.88+.17*sin(13.0*u+phase)+.09*sin(27.0*u+seed);
+   float width=radius*pressure*(1.0-.98*smoothstep(.82,1.0,u));
+   // Only the section swept since the last frame pushes existing pigment.
+   float prev=clamp((age-inkStep-start)/(end-start),0.0,1.0);
+   float tail=mix(prev,smoothstep(0.0,1.0,prev),ease);
+   if(head>tail){
+     vec2 first=mix(a,b,tail)+vec2(0.0,brushBend(tail,stepY,curve,phase+k));
+     vec2 last=mix(a,b,head)+vec2(0.0,brushBend(head,stepY,curve,phase+k));
+     if(path>1.0){
+       first=brushPoint(a,b,bow,tail);
+       last=brushPoint(a,b,bow,head);
+     }
+     vec2 stepVec=last-first;
+     float along=clamp(dot(pos-first,stepVec)/max(dot(stepVec,stepVec),1e-9),0.0,1.0);
+     float contact=1.0-smoothstep(.12,1.18,length(pos-mix(first,last,along))/max(width,.0001));
+     // Lift gradually over the whole gesture, not once per sweep.
+     float travel=(k+mix(tail,head,along))/passes;
+     float grip=1.0-smoothstep(.20,1.0,travel);
+     vec2 push=orientation*stepVec*contact*grip*min(.46,.34*width/max(length(stepVec),.0001));
+     drag+=vertical ? push.yx : push;
+   }
+   float spent=max(0.0,(u-.10)/.90);
+   // A wet flank pools ink; the opposite side diffuses into the paper.
+   vec2 tangent=ab+4.0*(1.0-2.0*t)*bow;
+   float lateral=path==1.0 ? d.y : dot(d,normalize(vec2(-tangent.y,tangent.x)));
+   float across=lateral/max(width,.0001);
+   float wash=noise2(vec2(t*2.4,across*2.1)+id);
+   float fibres=noise2(vec2(t*3.5,across*16.0)+id+wash*.8);
+   float flank=smoothstep(-.75,.75,across*sin(phase+2.0*k)*1.6);
+   float dist=length(d)/max(width,.0001)+.15*(wash-.5)+.07*(fibres-.5);
+   float body=1.0-smoothstep(.50-.32*flank,1.08+.39*flank,dist);
+   float pool=.18*exp(-18.0*(dist-.64)*(dist-.64))*(1.0-flank);
+   float pigment=.68+.32*wash-.22*flank+pool+(.16+.23*spent)*(fibres-.5);
+   float deposit=1.0-smoothstep(end,end+.65,age);
+   mark=max(mark,deposit*body*clamp(pigment,0.0,1.0)*.91*exp(-1.45*spent));
+   a=b;
+   start=end;
+ }
+ return mark*smoothstep(0.0,.32,age);
+}
+
 void main(){
  vec2 uv=vec2(gl_FragCoord.x,resolution.y-gl_FragCoord.y)/resolution, aspect=resolution/min(resolution.x,resolution.y),p=uv*aspect;
  if(artStyle==1){
+   if(soundActive<.5){gl_FragColor=vec4(1.0);return;}
    vec3 figures=texture2D(boundaryTexture,uv).rgb;
    vec3 boxes=texture2D(chromaField,uv).rgb;
    vec3 faces=texture2D(compositionField,uv).rgb;
@@ -201,12 +304,14 @@ void main(){
    warp+=.08*vec2(gradientNoise(q*2.5+vec2(31.0,3.0)),
                   gradientNoise(q*2.5+vec2(5.0,37.0)));
    vec3 lines=texture2D(edgeField,uv+.075*warp/aspect).rgb;
-   vec3 result=figures*boxes*faces*lines;
-   if(soundActive<.5)result*=texture2D(quietField,uv).rgb;
-   gl_FragColor=vec4(soundActive<.5 ? encodeSrgb(result) : result,1.0);
+   // A narrow moving brush spends less time on each cell. Keep the wash
+   // visible without widening its footprint or changing the face/line layers.
+   vec3 brush=figures*boxes;
+   vec3 result=brush*mix(vec3(1.0),brush,.8)*faces*lines;
+   gl_FragColor=vec4(result,1.0);
    return;
  }
- if(artStyle!=0){gl_FragColor=vec4(paintStudy(uv,p,aspect),1.0);return;}
+ if(artStyle!=0 && artStyle!=2){gl_FragColor=vec4(paintStudy(uv,p,aspect),1.0);return;}
  vec4 structure=structureEnabled>.5 ? structureMap : vec4(0.0,0.0,.5,.5);
  vec4 tone=structureEnabled>.5 ? structureTone : vec4(.5,0.0,0.0,1.0);
  // Image-space controls affect illumination, never replace pigment with source RGB.
@@ -313,12 +418,18 @@ void main(){
  vec2 phase=fract(droneTime*.35+vec2(.5,0.0))-.5;
  float blendPhase=smoothstep(0.0,.5,abs(phase.x));
  float glowMotion=0.0;
+ float inkLines=0.0;
+ float inkSpot=0.0;
+ vec2 brushDrag=vec2(0.0);
  for(int i=0;i<4096;i++){if(float(i)>=sourceCount)break;vec4 shape=sourceTexel(float(i),0.0),pigment=sourceTexel(float(i),1.0),data=sourceTexel(float(i),2.0),params=sourceTexel(float(i),3.0);float sourceSound=sourceTexel(float(i),4.0).x*motionGain;float localBidp=mix(params.x,1.0,sourceSound*.55),localCurve=(.7+params.y*1.8)*(1.0-sourceSound*.45),localDistance=.65+params.z*.7;vec2 drift=vec2(sin(droneTime*.23+params.x*6.28),cos(droneTime*.19+params.y*6.28))*min(resolution.x,resolution.y)*.007*motionGain*soundActive*smoothstep(.025,.45,sourceSound)*smoothstep(0.0,3.0,droneTime);vec2 center=(shape.xy+shape.zw)*.5*resolution+drift;vec2 halfLine=(shape.zw-shape.xy)*.5*resolution*(1.0+sourceSound*.18);vec2 a=center-halfLine,b=center+halfLine,ab=b-a,normal=vec2(-ab.y,ab.x)/max(length(ab),.0001),toA=a-screen,toB=b-screen;float rad=2.0*pixelRatio;float angle=dot(toA,toB)/sqrt((dot(toA,toA)+rad*rad)*(dot(toB,toB)+rad*rad));float bidp=data.x>.1 ? 1.0-2.0*localBidp : mix(1.0,clamp(angle,-1.0,1.0),localBidp);float falloff=data.x>.1 ? max(1.0,data.y*resolution.x*localDistance) : max(1.0,falloffDist*pixelRatio*localDistance);falloff*=mix(1.0,.48+sourceSound*1.2,soundActive);vec2 axis=length(ab)>.001 ? normalize(ab) : vec2(1.0,0.0);
  vec2 pointDelta=screen-a;vec2 pointScale=vec2(1.0+sourceSound*.16,1.0+sourceSound*.11);
  float lineT=clamp(dot(screen-a,ab)/max(dot(ab,ab),.0001),0.0,1.0);
  float lineDistance=length(screen-(a+lineT*ab));
+
  float glowDistance=falloff*(data.w>.5 ? 1.0 : (1.0+1.1*(clamp(colorDensity,0.0,1.0)-.5)));
  float rawDist=(data.x>.1 ? length(pointDelta/pointScale) : lineDistance/(1.0+sourceSound*.12))/glowDistance;
+ if(sourceTexel(float(i),4.0).y>.5 || (artStyle==2 && data.w>.5))continue;
+
  // Squared projection on the edge normal in doubled-angle coordinates.
  // Narrow the glow across a boundary, not along it. Leave object shadows alone.
  if(fieldMix>0.0 && data.w<.5){
@@ -517,5 +628,108 @@ void main(){
                       hash2(grainPixel+vec2(59.0,113.0)))-.5;
  float grainStrength=.65+.35*(1.0-abs(2.0*dot(displayColor,vec3(.2126,.7152,.0722))-1.0));
  displayColor=clamp(displayColor+(1.0-grainPost)*textureGain*grainStrength*(vec3(grainL*.024)+chromaGrain*.018),0.0,1.0);
+ if(artStyle==2){
+   // Dry graphite and bleeding ink on a lightly imperfect paper surface.
+   vec2 px=gl_FragCoord.xy/max(pixelRatio,1.0);
+   float value=dot(displayColor,vec3(.2126,.7152,.0722));
+   // Surface direction is an unsigned axis; choose a stable orientation.
+   vec2 inkAxis=grainAxis*sign(dot(grainAxis,vec2(.8,.6)));
+   float inkMotion=sqrt(alignment)*surfaceMix*soundActive*smoothstep(0.0,.15,abs(facing));
+   vec2 inkPhase=fract(droneTime*.12+vec2(.5,0.0))-.5;
+   float inkBlend=smoothstep(0.0,.5,abs(inkPhase.x));
+   vec2 drift1=inkAxis*inkPhase.x*inkMotion*.04;
+   vec2 drift2=inkAxis*inkPhase.y*inkMotion*.04;
+   float wash1=noise2((p-drift1)*35.0+textureSeed)*.55+noise2((p-drift1)*85.0+19.0)*.25;
+   float wash2=noise2((p-drift2)*35.0+textureSeed)*.55+noise2((p-drift2)*85.0+19.0)*.25;
+   float wash=mix(wash1,wash2,inkBlend);
+   vec2 texturePx=px-mix(drift1,drift2,inkBlend)*min(resolution.x,resolution.y)/max(pixelRatio,1.0);
+   float fiber=noise2(texturePx*.38+7.0);
+   float grain=noise2(texturePx*.75+53.0);
+   float compositionVariation=noise2((p-inkCompositionShift)*8.0+textureSeed*.07)-noise2(p*8.0+textureSeed*.07);
+   float darkness=clamp((.76-value)*2.25+(wash-.4)*.35+compositionVariation*.8,0.0,1.0);
+   // Aperiodic graphite flecks and clouded paper, without repeated hatching.
+   vec2 warped=px+vec2(noise2(px*.018+12.0),noise2(px*.021+37.0))*14.0;
+   float graphite=noise2(vec2(warped.x*.24,warped.y*.60)+31.0);
+   float dust=smoothstep(.58,.83,graphite*.65+grain*.35);
+   float ink=smoothstep(.22,.69,darkness+(wash-.4)*.25)*(.84+.16*fiber);
+   ink+=dust*smoothstep(.15,.7,darkness)*.18;
+
+   // Combine independent deposits by multiplying their transmittances.
+   float pigment=clamp(.81+.25*ink+.19*(wash-.4),.55,.99);
+   // Each sounding event deposits a stationary drop, which expands and fades.
+   for(int i=0;i<16;i++){
+     if(float(i)>=inkDropCount)break;
+     vec4 drop=inkDrops[i];
+     float age=drop.z;
+     float radius=drop.w*mix(.25,1.0,1.0-exp(-age*2.0));
+     vec2 delta=(uv-drop.xy)*aspect;
+     // A pressed tip leaves a loaded heel and a thinner, sweeping release.
+     vec2 q=delta/max(radius,.0001);
+     if(dot(q,q)>6.25)continue;
+     vec2 seed=drop.xy*137.0;
+     float theta=hash2(seed)*6.28318;
+     vec2 axis=vec2(cos(theta),sin(theta));
+     float stretch=mix(1.02,1.48,hash2(seed+13.0));
+     vec2 local=vec2(dot(q,axis)/stretch,dot(q,vec2(-axis.y,axis.x))*stretch);
+     float pull=smoothstep(-.72,1.1,local.x);
+     local.y+=(hash2(seed+7.0)-.5)*.82*pull*pull;
+     local.y*=.88+.64*pull*pull;
+     vec2 paperPos=delta/max(drop.w,.001);
+     float pool=noise2(paperPos*1.35+seed);
+     float edge=(pool-.5)*.37+(noise2(paperPos*4.6+seed+41.0)-.5)*.105;
+     float dist=length(local)+edge;
+     float wet=smoothstep(.18,.90,pull+.35*(pool-.5));
+     float fresh=1.0-smoothstep(.42,1.05,age);
+     float width=.14+.40*wet+.13*smoothstep(.25,1.5,age)-.05*fresh*(1.0-wet);
+     float body=1.0-smoothstep(.94-width, .96+width*.56,dist);
+     float rim=(1.0-smoothstep(.012,.085,abs(dist-.88)))*(1.0-wet);
+     float shape=clamp(body*(.78-.39*pull+.15*(pool-.5))+(.075+.04*fresh)*rim,0.0,1.0);
+     float opacity=smoothstep(0.0,.10,age)*(1.0-smoothstep(.68,1.85,age));
+     inkSpot+=(1.0-inkSpot)*pigment*(shape*opacity);
+   }
+   // Watercolor-inspired timed brush gesture follows the sounding segment.
+   for(int i=0;i<16;i++){
+     if(float(i)>=inkStrokeCount)break;
+     vec4 line=inkStrokes[i],event=inkStrokeTimes[i];
+     vec2 a=line.xy*aspect,b=line.zw*aspect,ab=b-a;
+     if(event.w<0.0){
+       // A dark centre opens into a softer wash over the first beat.
+       vec2 q=(p-.5*(a+b))/max(.5*ab,vec2(.018));
+       if(dot(q,q)>4.0)continue;
+       float beat=event.x/(-event.w);
+       vec2 seed=line.xy*83.0+event.z;
+       float cloud=noise2(q*1.7+seed)*.7+noise2(q*5.2+seed+17.0)*.3;
+       float dist=length(q)+.40*(cloud-.5);
+       float reach=mix(.22,1.18,smoothstep(0.0,1.0,beat));
+       float washMask=1.0-smoothstep(.35*reach,1.25*reach,dist);
+       float core=1.0-smoothstep(.10,.56,dist);
+       float bloom=washMask*(.34+.42*cloud)+.40*core;
+       float envelope=smoothstep(0.0,.12,beat)*(1.0-smoothstep(1.6,3.5,event.x));
+       inkSpot+=(1.0-inkSpot)*pigment*(min(1.0,bloom)*envelope);
+       continue;
+     }
+     if(event.w>0.0){
+       inkSpot+=(1.0-inkSpot)*pigment*(boxBrush(p-a,ab,event.x,event.y,inkSweepEnds[i],event.w,event.z+dot(line,vec4(37.1,71.3,113.7,19.9)),brushDrag));
+       continue;
+     }
+     float len=max(length(ab),.0001),age=event.x;
+     float drawTime=max(.45,event.y+.35);
+     float progress=smoothstep(0.0,drawTime,age);
+     float t=dot(p-a,ab)/(len*len);
+     vec2 n=vec2(-ab.y,ab.x)/len;
+     float bend=(noise2(vec2(t*3.0,event.z*.17)+17.0)-.5)*.012;
+     float distance=abs(dot(p-a,n)-bend);
+     float width=.0025+.004*(1.0-clamp(t,0.0,1.0));
+     float lineMask=(1.0-smoothstep(width*.35,width*1.4,distance))*smoothstep(-.02,.03,t)*(1.0-smoothstep(progress-.025,progress+.025,t));
+     float dry=smoothstep(.18,.65,noise2(p*150.0+event.z)*.65+grain*.35);
+     float opacity=smoothstep(0.0,.10,age)*(1.0-smoothstep(drawTime,drawTime+.65,age));
+     inkLines+=(1.0-inkLines)*pigment*(lineMask*mix(.45,1.0,dry)*opacity);
+   }
+   // R: ink, G: graphite. Keep both at intersections for independent fading.
+   // BA carry signed displacement, with exact zero at byte 128.
+   vec2 packedDrag=sign(brushDrag)*sqrt(min(abs(brushDrag)/.08,vec2(1.0)));
+   gl_FragColor=vec4(inkSpot,inkLines,(128.0+127.0*packedDrag)/255.0);
+   return;
+ }
  gl_FragColor=vec4(displayColor,grainPost>.5 ? textureGain/1.2 : 1.0);
 }
