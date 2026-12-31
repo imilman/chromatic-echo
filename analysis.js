@@ -53,7 +53,7 @@ function mergeStableAnalysis(normalized, original, mild, width, height) {
   }
   return normalized;
 }
-// Gradient-based Hough voting and a structure-tensor corner response.
+// Gradient-based Hough voting and local contrast maxima.
 // Coordinates are measured in a bounded working image and scaled for display.
 function analyzePixels(imageData, diagnostics = null) {
   const { width: w, height: h, data } = imageData;
@@ -244,7 +244,7 @@ function analyzePixels(imageData, diagnostics = null) {
     const r=data[i*4]/255, g=data[i*4+1]/255, b=data[i*4+2]/255;
     const max=Math.max(r,g,b), min=Math.min(r,g,b), delta=max-min;
     saturation[i]=max ? delta/max : 0;
-    if (delta < .16 || saturation[i] < .35 || max < .18) continue;
+    if (data[i*4+3]===0 || delta < .16 || saturation[i] < .35 || max < .18) continue;
     let angle = max===r ? (g-b)/delta : max===g ? 2+(b-r)/delta : 4+(r-g)/delta;
     hue[i]=Math.floor(((angle+6)%6)*4);
   }
@@ -278,21 +278,10 @@ function analyzePixels(imageData, diagnostics = null) {
     if(layers.points.some(p=>Math.hypot(p.x-region.x,p.y-region.y)<Math.min(p.radius,region.radius)*.8)) continue;
     layers.points.push(region);
   }
-  const corners=[];
-  for (let y=4;y<h-4;y+=2) for (let x=4;x<w-4;x+=2) {
-    let xx=0, yy=0, xy=0;
-    for(let dy=-2;dy<=2;dy++) for(let dx=-2;dx<=2;dx++) { const i=(y+dy)*w+x+dx; xx+=gx[i]*gx[i]; yy+=gy[i]*gy[i]; xy+=gx[i]*gy[i]; }
-    const score=(xx+yy-Math.hypot(xx-yy,2*xy))/2;
-    if(score>10000) corners.push({x,y,score:score*localWeight(x,y)});
-  }
-  corners.sort((a,b)=>b.score-a.score);
-  const strongest=corners[0]?.score || 1;
-  const hasRegions = layers.points.length > 0;
-  for(const p of corners) {
-    if(hasRegions || layers.points.length>=3 || p.score < strongest*.65) break;
-    if(layers.points.every(q=>Math.hypot(q.x-p.x,q.y-p.y)>Math.max(q.radius || 0,Math.min(w,h)*.15))) {
-      p.radius=Math.max(3,Math.min(w,h)*(.012+.018*Math.sqrt(p.score/strongest)));
-      layers.points.push(p);
+  // Without a colour region, use patch centres rather than edge corners.
+  if (!layers.points.length && diagnostics?.peaks) {
+    for (const p of diagnostics.peaks) {
+      layers.points.push({...p,x:p.x*w,y:p.y*h});
     }
   }
   // The largest detected accent defines an image-height compositional axis.

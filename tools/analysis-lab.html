@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Акценты · Chromatic Echo</title>
+<style>
+body{margin:4vw auto;padding:0 4vw;max-width:1140px;background:#151617;color:#eee;font:15px/1.5 system-ui}
+h1,h2{font-weight:500;letter-spacing:-.03em;margin:.4em 0}h1{font-size:clamp(32px,5vw,58px)}
+small,p,figcaption{color:#bcbdbf}strong,small{color:#bde8ce}
+button,.choose,a{background:#303335;color:white;border:none;border-radius:7px;padding:10px 15px;font:inherit;cursor:pointer;text-decoration:none}
+.choose{background:#bde8ce;color:#151617;position:relative}input[type=file]{position:absolute;inset:0;opacity:0;width:100%;cursor:pointer}
+.choose:focus-within{outline:2px solid white}button:disabled{opacity:.4;cursor:default}
+nav,.views{display:flex;gap:14px;flex-wrap:wrap;align-items:center}
+article{border-top:1px solid #404244;margin:24px 0;padding-top:14px}
+figure{flex:1 1 260px;margin:0;text-align:center;min-width:0}canvas{display:block;width:100%;height:320px;object-fit:contain;background:#0c0d0e;margin-bottom:10px}
+#status{font-size:18px;color:#bde8ce}a{display:inline-block;padding:4px 9px;font-size:13px}
+table{width:100%;border-collapse:collapse;font-size:clamp(11px,2vw,15px)}th,td{padding:8px 3px;border-bottom:1px solid #404244;text-align:right}th:first-child,td:first-child{text-align:left}th{color:#bde8ce}
+.studio canvas{width:auto;height:auto;max-width:100%;max-height:66vh;margin:18px auto;display:block;cursor:crosshair}.studio{background:#202223;padding:16px;margin:20px 0;border-radius:10px}.studio label{cursor:pointer}.studio input{accent-color:#8ce3c5}
+#run:enabled{background:#bde8ce;color:#151617}.choose{background:#303335;color:white}.choose:has(:disabled){opacity:.5}summary{cursor:pointer;color:#bde8ce}details{margin:14px 0}details nav{margin-top:12px}h2,#status{overflow-wrap:anywhere}
+</style>
+<small>CHROMATIC ECHO　/　04.3</small>
+<h1>Композиция и акценты</h1>
+<p>Выберите одну или несколько картин. Нажмите «Выполнить весь анализ». Для каждой картины появится отдельная раскладка с композиционными фигурами, массами, линиями и акцентами.</p>
+<nav><label class="choose">Загрузить картину<input type="file" multiple accept="image/*"></label>
+<button id="run" disabled>Выполнить весь анализ</button><button id="save" hidden>Скачать JSON</button></nav>
+<p id="status" role="status">Картина не выбрана</p>
+<label><input type="checkbox" id="model" checked> U²-NetP · веса загружаются из сети, изображение остаётся в браузере</label>
+<details><summary>Как читать разметку</summary>
+<p>Мятные рамки и метрики совпадений доступны только для пяти эталонных картин. Жёлтые номера — первые три точки, белые — остальные. Попадание определяется по центру номера. Во всех вариантах не более шести точек. Подписи показывают источники, а не распознанные объекты. Оранжевая сетка — прежний контраст, номера поверх неё — новые пики. При отсутствии цветовых областей они служат резервными акцентами.</p>
+<p>Композиция · Мятный контур и пунктир — ручные ориентиры. Жёлтый — ближайшая тональная масса и найденные линии. Белый крест — центр тонального контраста. Голубой — тихие участки масс, выходящих к краю, оранжевый — остальных. Цвет не определяет фон или фигуру.</p>
+<p>Сиреневые фигуры — автоматические гипотезы, точки отмечают опоры. Бирюзовые линии — исходные границы, жёлтые — дополнительный поиск, белые — направляющие. Загружайте картину без разметки: уже нарисованные линии тоже будут обнаружены.</p>
+</details><main></main>
+<details><summary>Технические тесты на искусственных примерах</summary><p>Эти тесты не используют загруженные картины. Они проверяют алгоритмы на одинаковых фигурах и цветовых полях.</p><nav><button id="check">Тест акцентов</button><button id="pairs">Тест композиции и внимания</button><button id="figureTest">Тест фигур</button></nav>
+<details id="figureResults" hidden><summary></summary><div></div></details>
+<section id="pairResult" aria-live="polite"></section>
+<details id="controls" hidden><summary></summary><div></div></details>
+</details>
+<script src="../analysis.js"></script><script src="../diagnostics.js"></script>
+<script src="../fusion.js"></script><script src="../saliency.js"></script>
+<script src="../tonal-analysis.js"></script><script src="../chromatic-analysis.js"></script>
+<script src="../boundary-analysis.js"></script><script src="../negative-space.js"></script>
+<script src="../armature.js"></script><script src="figures.js"></script><script src="directions.js"></script><script src="composition-lab.js"></script><script src="accent-experiment.js"></script><script src="attention.js"></script><script src="analysis-lab.js"></script></html>

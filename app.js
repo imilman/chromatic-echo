@@ -808,7 +808,7 @@ function renderDiagnostics(result) {
   document.querySelector('#diagnostics-content').innerHTML = `
     <section><h3>Tone</h3>${segments(result.tones, ['tone-dark','tone-mid','tone-light'], ['Dark','Mid','Light'])}</section>
     <section><h3>Temperature</h3>${segments(result.temperatures, ['temp-warm','temp-cool','temp-neutral'], ['Warm','Cool','Neutral'])}<div class="diagnostics-palette" aria-label="Most common colors">${palette}</div></section>
-    <section><h3>Contrast</h3><div class="contrast-summary"><div class="metric-pairs"><span>Brightness <b>${signed(result.lightContrast)} / 255</b></span><span>Saturation <b>${signed(result.satContrast * 100)} pp</b></span></div><div class="contrast-map" role="img" aria-label="Locations of the three highest local contrast areas">${peaks}</div></div></section>
+    <section><h3>Contrast</h3><div class="contrast-summary"><div class="metric-pairs"><span>Brightness <b>${signed(result.lightContrast)} / 255</b></span><span>Saturation <b>${signed(result.satContrast * 100)} pp</b></span></div><div class="contrast-map" role="img" aria-label="${peaks ? 'Local contrast peaks' : 'No distinct contrast peaks'}">${peaks || '—'}</div></div></section>
     <section><h3>Edges & detail</h3><div class="metric-pairs metric-grid"><span>Strong <b>${pct(result.sharp)}</b></span><span>Weak <b>${pct(result.soft)}</b></span><span>Direction <b>${direction}</b></span><span>Repetition <b>${pct(result.regularity)}</b></span><span>Coarse <b>${result.coarse.toFixed(1)}</b></span><span>Fine <b>${result.fine.toFixed(1)}</b></span></div></section>`;
 }
 

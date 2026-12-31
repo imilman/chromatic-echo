@@ -22,7 +22,52 @@ function analyzeDiagnostics(image) {
   const sorted=[...cells].sort((a,b)=>b.contrast-a.contrast), selected=new Set(sorted.slice(0,16));
   const average=(list,key)=>list.reduce((a,c)=>a+c[key],0)/list.length;
   const foreground=cells.filter(c=>selected.has(c)),background=cells.filter(c=>!selected.has(c));
-  const peaks=[...cells.keys()].sort((a,b)=>cells[b].contrast-cells[a].contrast).slice(0,3).map(i=>({x:(i%8+.5)/8,y:(Math.floor(i/8)+.5)/8}));
+  // Compare a patch with four neighbours. A straight edge or ramp has
+  // no consistent separation on both sides of both axes.
+  const peaks=[];
+  const short=Math.min(w,h), stride=w+1;
+  if(short>=12) {
+    const planes=Array.from({length:4},()=>new Float64Array(stride*(h+1)));
+    for(let y=0;y<h;y++) for(let x=0;x<w;x++) {
+      const i=(y*w+x)*4, j=(y+1)*stride+x+1;
+      for(let c=0;c<4;c++) {
+        const a=planes[c], value=c===3?data[i+3]/255:data[i+c]*data[i+3]/255;
+        a[j]=value+a[j-1]+a[j-stride]-a[j-stride-1];
+      }
+    }
+    const candidates=[];
+    for(const fraction of [.018,.04,.08,.14]) {
+      const r=Math.max(1,Math.round(short*fraction)), step=Math.max(1,Math.floor(r/2));
+      const sum=(a,x,y)=>{
+        const i=(y-r)*stride+x-r, d=2*r;
+        return a[i]+a[i+d*stride+d]-a[i+d]-a[i+d*stride];
+      };
+      const patch=(x,y,out)=>{
+        const weight=sum(planes[3],x,y);
+        if(weight<3*r*r) return false;
+        for(let c=0;c<3;c++) out[c]=sum(planes[c],x,y)/weight;
+        return true;
+      };
+      const center=[0,0,0], side=[0,0,0], offsets=[[2*r,0],[-2*r,0],[0,2*r],[0,-2*r]];
+      for(let y=3*r;y<=h-3*r;y+=step) for(let x=3*r;x<=w-3*r;x+=step) {
+        if(!patch(x,y,center)) continue;
+        let score=Infinity;
+        for(const [dx,dy] of offsets) {
+          if(!patch(x+dx,y+dy,side)) {score=0;break;}
+          const dr=center[0]-side[0],dg=center[1]-side[1],db=center[2]-side[2];
+          score=Math.min(score,Math.sqrt((dr*dr+dg*dg+db*db)/3));
+          if(score<12) break;
+        }
+        if(score>=12) candidates.push({x,y,r,score:score*Math.sqrt(r)});
+      }
+    }
+    candidates.sort((a,b)=>b.score-a.score);
+    for(const p of candidates) {
+      if(peaks.length===3 || p.score<candidates[0].score*.4) break;
+      if(peaks.some(q=>Math.hypot(q.x*w-p.x,q.y*h-p.y)<Math.max(short*.16,q.radius+p.r))) continue;
+      peaks.push({x:p.x/w,y:p.y/h,radius:p.r,score:p.score});
+    }
+  }
   const cellPosition=key=>{const i=[...cells.keys()].reduce((a,b)=>cells[b][key]>cells[a][key]?b:a,0);return {x:(i%8+.5)/8,y:(Math.floor(i/8)+.5)/8};};
   let variance=0, bestCorrelation=0;
   for(let y=2;y<h-2;y+=2)for(let x=2;x<w-2;x+=2){const i=y*w+x;variance+=(gray[i]-blur[i])**2;}
